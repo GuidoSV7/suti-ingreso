@@ -3,6 +3,7 @@ const LIMITE_COMPROBANTE = 16 * 1024;
 const LIMITE_JWKS = 64 * 1024;
 const LIMITE_LLAVES = 32;
 const PLAZO_DESCARGA = 3_000;
+const PLAZO_NONCE = 3_000;
 const PAUSA_CAIDA = 5_000;
 const PAUSA_KID_AUSENTE = 30_000;
 const LIMITE_KIDS_AUSENTES = 256;
@@ -143,11 +144,11 @@ async function descargar(pedir: typeof fetch, ahora: () => number, signal: Abort
   } catch { /* Un fallo de red o una colección ilegible no reemplazan las llaves guardadas. */ }
 }
 
-async function conPlazo<T>(promesa: Promise<T>, abortar?: () => void): Promise<T | undefined> {
+async function conPlazo<T>(promesa: Promise<T>, plazo: number, abortar?: () => void): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([promesa, new Promise<undefined>((resolver) => {
-      timer = setTimeout(() => { resolver(undefined); abortar?.(); }, PLAZO_DESCARGA);
+      timer = setTimeout(() => { resolver(undefined); abortar?.(); }, plazo);
     })]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -158,26 +159,30 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
   let guardada: Coleccion | undefined;
   let activa: Descarga | undefined;
   let reintentarDesde: number | undefined;
-  let consultada = false;
   let ventanaHasta = -Infinity;
-  let refrescos = 0;
+  let refrescosSinLlave = 0;
   const ausentes = new Map<string, number>();
+  const descargasContadas = new WeakSet<Coleccion>();
 
-  function permitirRefresco(instante: number) {
+  function actualizarVentana(instante: number) {
     if (instante >= ventanaHasta) {
       ventanaHasta = instante + VENTANA_REFRESCOS;
-      refrescos = 0;
+      refrescosSinLlave = 0;
     }
-    if (refrescos >= REFRESCOS_POR_VENTANA) return false;
-    refrescos++;
-    return true;
   }
 
-  function recordarAusente(kid: string, coleccion: Coleccion) {
+  function registrarAusencia(kid: string, coleccion: Coleccion) {
     const instante = ahora();
+    actualizarVentana(instante);
+    // Una descarga compartida ocupa un solo lugar, aunque la esperen varios pedidos.
+    if (!descargasContadas.has(coleccion)) {
+      descargasContadas.add(coleccion);
+      refrescosSinLlave++;
+    }
+    if (!coleccion.guardar) return;
     const hasta = instante + PAUSA_KID_AUSENTE;
     if (ausentes.size >= LIMITE_KIDS_AUSENTES) ausentes.delete(ausentes.keys().next().value!);
-    ausentes.set(kid, coleccion.guardar && coleccion.vence > instante ? Math.min(hasta, coleccion.vence) : hasta);
+    ausentes.set(kid, coleccion.vence > instante ? Math.min(hasta, coleccion.vence) : hasta);
   }
 
   function fallar(descarga: Descarga) {
@@ -191,13 +196,13 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
       const descarga = activa;
       // En Workers, el pedido dueño de fetch puede terminar antes que sus acompañantes.
       // Cada uno conserva su propio plazo y ninguno comparte el stream de la respuesta.
-      const resultado = await conPlazo(descarga.promesa);
+      const resultado = await conPlazo(descarga.promesa, PLAZO_DESCARGA);
       if (!resultado) fallar(descarga);
       return resultado;
     }
     const control = new AbortController();
     const descarga: Descarga = {
-      promesa: conPlazo(descargar(pedir, ahora, control.signal), () => control.abort()).then((nueva) => {
+      promesa: conPlazo(descargar(pedir, ahora, control.signal), PLAZO_DESCARGA, () => control.abort()).then((nueva) => {
         if (activa !== descarga) return; // La descarga descartada no puede pisar una posterior.
         if (!nueva) {
           fallar(descarga);
@@ -206,7 +211,7 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
         activa = undefined;
         reintentarDesde = undefined;
         guardada = nueva.guardar ? nueva : undefined;
-        consultada = true;
+        if (!nueva.guardar) ausentes.clear();
         return nueva;
       }),
     };
@@ -222,7 +227,8 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
       return rechazar('llave-desconocida');
     }
     if (activa || reintentarDesde === undefined || instante >= reintentarDesde) {
-      if (!activa && !conocida && consultada && !permitirRefresco(instante)) {
+      actualizarVentana(instante);
+      if (!activa && !conocida && refrescosSinLlave >= REFRESCOS_POR_VENTANA) {
         // Todavía no se confirmó que la llave no exista. No contar este intento como inválido.
         return rechazar('google-no-disponible');
       }
@@ -233,7 +239,7 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
           ausentes.delete(kid);
           return llave;
         }
-        recordarAusente(kid, nueva);
+        registrarAusencia(kid, nueva);
         return rechazar('llave-desconocida');
       }
     }
@@ -292,7 +298,10 @@ export function crearVerificadorGoogle({
       }
       if (exp <= reloj() / 1000 - 30) return rechazar('vencimiento-invalido');
       const consumir = contexto?.consumirNonce ?? consumirNonce;
-      if (await consumir(nonce) !== true) return rechazar('nonce-invalido');
+      // Vencer la espera no cancela una operación remota, pero no admite su resultado tardío.
+      const consumido = await conPlazo(Promise.resolve(consumir(nonce)), PLAZO_NONCE);
+      if (consumido === undefined) return rechazar('verificacion-no-disponible');
+      if (consumido !== true) return rechazar('nonce-invalido');
       return { ok: true, persona: email_verified === true && texto(email) ? { sub, correo: email } : { sub } };
     } catch {
       return rechazar('verificacion-no-disponible');

@@ -173,20 +173,20 @@ test('refresca ante rotación y frena las llaves desconocidas sin frenar comprob
   const e = entorno();
   const token = await google.comprobante();
   const rotado = await google.comprobante({ cabecera: { kid: 'rotada' }, firmarCon: 'rotada' });
-  const falsos = await Promise.all(['falso-a', 'falso-b', 'falso-c'].map((kid) =>
+  const falsos = await Promise.all(['falso-a', 'falso-b', 'falso-c', 'falso-d'].map((kid) =>
     google.comprobante({ cabecera: { kid } })));
   assert.deepEqual(await e.validar(token), correcto);
   e.responderCon(() => google.respuestaLlaves({ kids: ['rotada'] }));
   e.nonces.add('nonce-prueba');
   assert.deepEqual(await e.validar(rotado), correcto);
   e.nonces.add('nonce-prueba');
-  for (const falso of [token, ...falsos.slice(0, 2), token, ...falsos.slice(0, 2)]) {
+  for (const falso of [token, ...falsos.slice(0, 3), token, ...falsos.slice(0, 3)]) {
     assert.deepEqual(await e.validar(falso), rechazo('llave-desconocida'));
   }
-  assert.deepEqual(await e.validar(falsos[2]), rechazo('google-no-disponible'));
+  assert.deepEqual(await e.validar(falsos[3]), rechazo('google-no-disponible'));
   assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
   assert.deepEqual(await e.validar(rotado), correcto);
-  assert.equal(e.pedidos, 5);
+  assert.equal(e.pedidos, 6);
   assert.deepEqual(e.consumos, Array(3).fill('nonce-prueba'));
   e.adelantar(30_000);
   let liberar;
@@ -196,7 +196,7 @@ test('refresca ante rotación y frena las llaves desconocidas sin frenar comprob
   assert.deepEqual(await e.validar(rotado), correcto);
   liberar(google.respuestaLlaves({ kids: ['rotada'] }));
   assert.deepEqual(await pendiente, rechazo('llave-desconocida'));
-  assert.equal(e.pedidos, 6);
+  assert.equal(e.pedidos, 7);
   assert.deepEqual(e.consumos, Array(4).fill('nonce-prueba'));
   assert.equal(e.nonces.size, 0);
 });
@@ -219,13 +219,75 @@ for (const demora of [0, 1_000]) {
   });
 }
 
-test('frena la repetición del mismo kid ausente sin guardar llaves no-store', async () => {
+test('REG-001: no-store vuelve a consultar el mismo kid y admite la llave recién publicada', async () => {
   const e = entorno();
-  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
-  const falso = await google.comprobante({ cabecera: { kid: 'ausente' } });
-  for (let i = 0; i < 3; i++) assert.deepEqual(await e.validar(falso), rechazo('llave-desconocida'));
+  let kids = ['principal'];
+  e.responderCon(() => google.respuestaLlaves({ kids, cacheControl: 'no-store' }));
+  const token = await google.comprobante({ cabecera: { kid: 'rotada' }, firmarCon: 'rotada' });
+  assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
   assert.equal(e.pedidos, 1);
   assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
+  kids = ['rotada'];
+  assert.deepEqual(await e.validar(token), correcto);
+  assert.equal(e.pedidos, 2);
+  assert.deepEqual(e.consumos, ['nonce-prueba']);
+});
+
+test('REG-002: encontrar la llave no gasta el cupo de ausencias', async () => {
+  const e = entorno();
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
+  const token = await google.comprobante();
+  for (let i = 0; i < 6; i++) {
+    e.nonces.add('nonce-prueba');
+    assert.deepEqual(await e.validar(token), correcto);
+  }
+  const ausente = await google.comprobante({ cabecera: { kid: 'ausente' } });
+  assert.deepEqual(await e.validar(ausente), rechazo('llave-desconocida'));
+  assert.equal(e.pedidos, 7);
+  assert.deepEqual(e.consumos, Array(6).fill('nonce-prueba'));
+});
+
+test('R3-002: varias ausencias no-store vuelven a consultar hasta agotar el cupo', async () => {
+  const e = entorno();
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
+  const [a, b, c] = await Promise.all(['ausente-a', 'ausente-b', 'ausente-c'].map((kid) =>
+    google.comprobante({ cabecera: { kid } })));
+  for (const [i, token] of [a, a, b, c].entries()) {
+    assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
+    assert.equal(e.pedidos, i + 1);
+  }
+  assert.deepEqual(await e.validar(c), rechazo('google-no-disponible'));
+  assert.equal(e.pedidos, 4);
+  e.adelantar(5_000);
+  assert.deepEqual(await e.validar(c), rechazo('llave-desconocida'));
+  assert.equal(e.pedidos, 5);
+  assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
+});
+
+test('R4-002: acota la espera del almacén de nonces a tres segundos y no admite una respuesta tardía', async (t) => {
+  const e = entorno();
+  const token = await google.comprobante();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let iniciado;
+  const inicioConsumo = new Promise((resolve) => { iniciado = resolve; });
+  let resolverConsumo;
+  const intentos = [];
+  const validacion = e.validar(token, { consumirNonce(nonce) {
+    intentos.push(nonce);
+    iniciado();
+    return new Promise((resolve) => { resolverConsumo = resolve; });
+  } });
+  const pendiente = Symbol('pendiente');
+  const observar = () => Promise.race([validacion, new Promise((resolve) => setImmediate(() => resolve(pendiente)))]);
+  await inicioConsumo;
+  t.mock.timers.tick(2_999);
+  assert.equal(await observar(), pendiente);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await observar(), rechazo('verificacion-no-disponible'));
+  resolverConsumo(true);
+  assert.deepEqual(await validacion, rechazo('verificacion-no-disponible'));
+  assert.deepEqual(intentos, ['nonce-prueba']);
+  assert.deepEqual(e.consumos, []);
 });
 
 test('en una caída conserva las llaves vencidas por hasta seis horas, no indefinidamente', async () => {
