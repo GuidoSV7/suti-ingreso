@@ -115,12 +115,12 @@ De quien implementa, con aviso en el pedido:
 
 ## Tasks
 
-- T1 — S1–S6, S25 (verificación): worktree Google; riesgo 2; commit pendiente.
-- T2 — S10–S21: worktree de cuentas y sesión; riesgo 2; commit pendiente.
-- T3 — S26–S31: worktree de navegador; riesgo 2; commit pendiente.
-- T4 — S5, S7–S9, S22–S25: rutas, desafío ligado al navegador y prueba integrada; riesgo 2; commit pendiente.
-- T5 — S7–S9, S27–S29, D3, O2: ejemplo, documentación y verificación en runtimes; commit pendiente.
-- T6 — Verificación independiente y entrega: un PR a main, sin merge ni publicación; pendiente.
+- T1 — S1–S6, S25 (verificación): worktree Google; riesgo 2; `bd8169c`, corrección `26799a2`; 30 pruebas pasan en Node 20 y 24; revisión nativa escalada, no aprobada.
+- T2 — S10–S21: worktree de cuentas y sesión; riesgo 2; `49b06a5`; 11 pruebas locales, incluidas dos regresiones SQLite entre procesos; verificación independiente del límite en la transacción aprobada.
+- T3 — S26–S31: worktree de navegador; riesgo 2; `e8ac43b`, `4086dd9`; 20 pruebas simuladas. Los dos fallos adicionales hallados al integrar se reprodujeron en RED y pasaron en GREEN, también en la revalidación independiente.
+- T4 — S5, S7–S9, S22–S25: rutas, desafío ligado al navegador y prueba integrada; riesgo 2; `4b7658e`, `4e1ba9e`; 11 pruebas de rutas, 2 de integración firmada y workerd local sin Google real.
+- T5 — S7–S9, S27–S29, D3, O2: ejemplo, documentación y verificación en runtimes; `62a92aa`; HTTP por loopback en modo proxy, GIS falso e instalación local desde Git probados. Verificación independiente sin bloqueantes funcionales; TLS directo, proxy TLS real y Google real pendientes.
+- T6 — Verificación independiente y entrega: revalidación local e independiente registrada. El PR único a main, sin merge ni publicación, está pendiente por revisión nativa escalada; no se intentó el push.
 
 Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por comportamiento. Estimación inicial: 1.500–2.500 líneas de implementación, pruebas y documentación; no incluye el lockfile.
 
@@ -139,3 +139,15 @@ Leé odd/tasks/suti-ingreso.md. Es la librería de ingreso de Suti: entrar con G
 ### L2
 
 Trabaja en Worktrees paralelos
+
+### L3 — Evidencia de ejecución
+
+- Se consultó el PR #302 de Tinkazo en `c24483b8eefd96605560efe7ca4e544377677c29` solo como referencia; no se copió código.
+- Se trabajó en worktrees de Google, sesión, navegador, rutas y ejemplo; la rama de integración es `feat/ingreso-google`.
+- `review-1be64d7604ce1f2c`: riesgo alto, permiso concedido; la única corrección fue rechazada por el validador y la autoridad escaló (`targeted_validator_rejected`, `R1-001`, `R3-001`, `R4-001`). No equivale a aprobación de entrega. La base de esa unidad fue `ad41e24` (`under_budget`, sin revisión debida para la preparación).
+- Perfil de carga firmado: 150 identidades distintas en 298 segundos de reloj simulado desde la misma conexión, alternando comprobantes con firma inválida. No se mandaron pedidos a Google.
+- Node 20.20.2: prueba del driver SQLite `better-sqlite3@12.9.0` inyectado, ingreso, giro, repetición exacta y cierre; pasó. Workerd local: RS256, Ed25519, dos campos de cookie, giro y verificación offline; pasó.
+- Con el ejemplo integrado y el ajuste de navegador: Node 24, 89/89; Node 20, 85 pasaron y 4 omitidas por falta de `node:sqlite`. Workerd, instalación desde el commit Git local e imports públicos: pasaron. TLS directo no se ejecutó: la protección local bloqueó el manejo de la clave del certificado de prueba.
+- La verificación independiente probó el bloqueo SQLite de dos procesos y que cinco rechazos firmados o de renovación/cierre conservaran el SHA-256 del archivo. El ejemplo en modo proxy pasó en loopback con cabeceras reenviadas no confiables y con el flujo firmado de punta a punta. No se probó un proxy TLS real.
+- Revalidación independiente de `4086dd9`: 2/2 regresiones y 20/20 de la unidad en Node 24. Una pestaña nueva respeta el `Retry-After` de la otra y un fallo reciente de red no invalida un aviso de cierre confirmado más antiguo.
+- Evaluación nativa `high_risk`, pendiente de revisión: sesiones, navegador y su corrección, rutas, conexión entre verificador y sesión, ejemplo. No se abrió el PR ni se publicó el paquete.
