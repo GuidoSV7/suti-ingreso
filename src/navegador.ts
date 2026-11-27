@@ -36,7 +36,7 @@ type Consulta = { id: string; arranque: boolean };
 type Mensaje = Aviso | ({ tipo: 'consultar' } & Consulta) | { tipo: 'resultado'; id: string; aviso: Aviso };
 
 const maxTemporizador = 2_147_483_647;
-const vigenciaNonce = 600_000;
+const vigenciaNonce = 300_000;
 const esperaPar = 500;
 const esperaConsulta = 100;
 const frescuraArranque = 1000;

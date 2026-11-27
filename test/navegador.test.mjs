@@ -151,6 +151,23 @@ test('carga GIS bajo demanda y el botón oficial de ventana envía solo el compr
   assert.deepEqual(entrar, ['pase-propio']);
 });
 
+for (const [ms, vigente] of [[299_999, true], [300_000, false]]) {
+  test(`desafío de ventana a los cinco minutos: ${ms} ms`, async (t) => {
+    const e = entorno(t);
+    const cliente = e.cliente();
+    e.poner(respuesta({ nonce: 'desafío' }), pase('pase-nuevo', inicio + 1_500_000));
+    const mostrando = cliente.mostrarBoton(nodo());
+    await vaciar();
+    e.cargarGoogle();
+    await mostrando;
+    await e.avanzar(ms);
+    await e.configuraciones[0].callback({ credential: 'comprobante' });
+    assert.equal(e.pedidos.length, vigente ? 2 : 1);
+    if (vigente) comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential: 'comprobante' });
+    assert.equal(cliente.obtenerPase(), vigente ? 'pase-nuevo' : null);
+  });
+}
+
 test('iPhone usa formulario de Google al servidor, y se puede forzar cada modo', async (t) => {
   const e = entorno(t, { agente: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari' });
   const a = e.cliente({ prefijo: 'https://api.example/acceso/' });
