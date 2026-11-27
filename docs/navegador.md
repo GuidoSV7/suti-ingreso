@@ -60,7 +60,7 @@ Serví `dist/navegador.js` como módulo ES. `crearIngreso` no llama al servidor 
 
 GIS tiene una configuración por página. Volvé a llamar a `mostrarBoton` después de un rechazo explícito o para pedir un desafío nuevo si pasaron cinco minutos. Si se confirma el cierre de la familia actual y el botón estaba montado, la librería cancela sus callbacks que todavía no enviaron el pedido y vuelve a pedir un desafío.
 
-- **Ventana:** la librería manda el comprobante como JSON una sola vez. Tiene hasta 30 segundos para recibir y leer la respuesta. Si la respuesta se corta o vence el plazo, vuelve a consultar la cookie con `iniciar()`; si no recupera la sesión, monta el botón con otro desafío.
+- **Ventana:** la librería manda el comprobante como JSON una sola vez. Tiene 30 segundos para recibir y leer la respuesta. Si la entrega es incierta, prueba la cookie en `/renovar` con el desafío de ese intento, respetando el `Retry-After` de renovación. Un `409` no cambia la sesión local ni confirma el ingreso. Si no recupera la sesión, monta el botón con otro desafío. Un `429` del popup no consulta la cookie y demora cualquier remontaje hasta el `Retry-After`.
 - **Redirección:** registrá como URI de retorno exacta la URL absoluta de `<prefijo>/redireccion`. Google navega allí y envía el formulario; la app no controla ese POST. El servidor verifica la protección CSRF y tiene 30 segundos desde que recibe el pedido. Si vence el plazo y puede responder, vuelve con un `303` sin cookie nueva. Llamá a `iniciar()` al cargar la app, también si tenés que reabrirla: solo se recupera la sesión si el navegador recibió la cookie. No recargues el POST ni busques comprobantes o pases en la URL.
 
 ## Renovación, fallos y pestañas

@@ -23,9 +23,9 @@ Las rutas de la tabla usan el prefijo, salvo la raíz de JWKS. Todos los POST ti
 | Método y ruta | Pedido | Éxito |
 | --- | --- | --- |
 | `POST /nonce` | JSON `{"modo":"ventana"}` o `{"modo":"redireccion"}` | `200 {nonce}` y cookie del desafío |
-| `POST /ventana` | JSON `{"credential":"…"}` | `200 {pase, vence}`, cookie de renovación y borrado de la cookie del desafío |
+| `POST /ventana` | JSON `{"credential":"…"}` | `200 {pase, vence}`, cookies de renovación e intento y borrado de la cookie del desafío |
 | `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion`: con cookies al completar el ingreso; sin cookies si vence el plazo de 30 segundos |
-| `POST /renovar` | JSON `{}` y cookie de renovación | `200 {pase, vence}` y la nueva cookie de renovación |
+| `POST /renovar` | JSON `{}` y cookie de renovación; para recuperar un popup, `{"intento":"<nonce>"}` y sus dos cookies | `200 {pase, vence}` y la nueva cookie de renovación |
 | `POST /cerrar` | JSON `{"pase":"…"}`; solo con `{}` usa la cookie de renovación recibida | `200 {"estado":"cerrado","familia":"…"}`; no emite cookies |
 | `GET /quien-soy` | `Authorization: Bearer <pase>` | `200 {usuario, vence, via, extra}` (`extra` se omite si no se definió) |
 | `GET /.well-known/jwks.json` | Sin credenciales; también disponible en `/ingreso/.well-known/jwks.json` con el prefijo por defecto | `200` con el JWKS público |
@@ -39,6 +39,8 @@ En ambos modos, pasá el `nonce` devuelto a Google antes de iniciar el ingreso. 
 La cookie del desafío `__Host-suti-nonce-<nonce>` lleva un valor aleatorio distinto del nonce y vence a los cinco minutos. Este plazo, incluido el del desafío en el almacén, es una decisión explícita del dueño para liberar antes las plazas abandonadas, no un retroceso. Es `HttpOnly; Secure; Path=/`, con `SameSite=Strict` para ventana y `SameSite=None` para permitir que llegue en el POST de navegación desde Google. Cada desafío tiene su propia cookie, de modo que otra pestaña no pisa el desafío pendiente. La cookie `__Host-suti-renovacion` es `HttpOnly; Secure; SameSite=Strict; Path=/`, sin `Domain` y con edad máxima de 30 días. La vuelta de Google debe usar el mismo host de API que emitió la cookie del desafío.
 
 Los errores usan `{motivo}`: JSON o formulario inválido `400 pedido-invalido`, origen/cabecera/CSRF inválidos `403`, tipo no admitido `415 tipo-no-admitido`, cuerpo grande `413 cuerpo-demasiado-grande`, sesión inválida (también cookie ausente o ambigua en renovación) `401 sesion-invalida`, comprobante inválido `401 comprobante-invalido`, o `429 comprobante-invalido` con `Retry-After`. La indisponibilidad de Google devuelve `503 google-no-disponible`; la de la verificación (también si falla el almacén al consumir un nonce) devuelve `503 verificacion-no-disponible`; otros fallos de infraestructura devuelven `503 servicio-no-disponible`. Los errores no reflejan valores del pedido ni los motivos internos de verificación.
+
+Para recuperar un popup cuya respuesta se cortó, mandá su `nonce` como `intento`. La cookie `__Host-suti-intento` tiene los mismos atributos que la de renovación y vincula el desafío consumido a la huella SHA-256 de ese secreto. Si no coincide el vínculo exacto (o alguna cookie falta, está malformada o duplicada), responde `409 {"motivo":"ingreso-no-confirmado"}` sin consultar sesiones ni emitir cookies. Renovar con `{}` sigue funcionando y solo actualiza el vínculo si correspondía al secreto anterior. La redirección no emite esta cookie.
 
 ### Cierre ligado a la familia
 

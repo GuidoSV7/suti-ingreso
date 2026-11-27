@@ -622,9 +622,43 @@ test('un ingreso con respuesta cortada recupera la cookie sin reenviar el compro
   await vaciar();
   assert.equal(e.pedidos.length, 3);
   comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential: 'comprobante' });
-  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', {});
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'uno' });
   await ingreso;
   assert.deepEqual([a.obtenerPase(), entradas], [valor, [valor]]);
+});
+
+for (const espera of ['local', 'remota', 'ninguna']) test(`T11 corrección: espera ${espera} y 409 sin efectos`, async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = espera === 'remota' ? e.cliente() : a;
+  const anterior = paseDe('anterior'), eventos = [], demora = espera !== 'ninguna';
+  e.poner(pase(anterior), ...(demora ? [respuesta({}, 429, { 'Retry-After': '10' })] : []), respuesta({ nonce: 'uno' }),
+    () => { throw new TypeError('Respuesta cortada'); }, respuesta({ motivo: 'ingreso-no-confirmado' }, 409), respuesta({ nonce: 'dos' }));
+  await iniciarCoordinado(e, b); await e.entregar();
+  if (demora) { await e.avanzar(60_050); if (a === b) await e.entregar(); }
+  const anuncios = t.mock.method([...e.canales][0], 'postMessage');
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  if (a !== b) { await vaciar(); assert.equal(e.pedidos.length, 4); await e.entregar(({ dato }) => dato.tipo !== 'esperar'); b.disponer(); }
+  if (demora) { await e.avanzar(9_999); assert.equal(e.pedidos.length, 4); await e.avanzar(1); }
+  await vaciar(); await e.avanzar(100); await ingreso;
+  assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.configuraciones.at(-1).nonce], [anterior, [], demora ? 6 : 5, 'dos']);
+  assert.ok(anuncios.mock.calls.every(({ arguments: [aviso] }) => aviso.tipo === 'consultar'));
+  comprobarPedido(e.pedidos.at(-2), 'https://app.example/ingreso/renovar', { intento: 'uno' });
+});
+
+test('T11 corrección: 429 de ventana demora incluso el remontaje explícito sin sondear ni reenviar', async (t) => {
+  const e = entorno(t), a = e.cliente(), contenedor = nodo();
+  e.poner(respuesta({ nonce: 'uno' }), respuesta({}, 429, { 'Retry-After': '10' }), respuesta({ nonce: 'dos' }));
+  const montaje = a.mostrarBoton(contenedor); e.cargarGoogle(); await montaje;
+  const { callback } = e.configuraciones[0], ingreso = callback({ credential: 'comprobante' });
+  await vaciar();
+  const remontaje = a.mostrarBoton(contenedor); void remontaje.catch(() => {});
+  await e.avanzar(9_999);
+  assert.deepEqual([e.pedidos.length, e.botones.length, a.obtenerPase()], [2, 1, null]);
+  await e.avanzar(1);
+  await Promise.all([ingreso, remontaje, callback({ credential: 'comprobante' })]);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.deepEqual([e.pedidos.length, e.configuraciones.at(-1).nonce], [3, 'dos']);
 });
 
 for (const recuperaB of [false, true]) {
@@ -645,9 +679,9 @@ for (const recuperaB of [false, true]) {
     e.cargarGoogle();
     await montaje;
     const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
-    await vaciar();
+    await vaciar(); await e.avanzar(100);
     assert.equal(e.pedidos.length, 5);
-    comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', {});
+    comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', { intento: 'uno' });
     await a.mostrarBoton(nodo());
     const callbackDemorado = e.configuraciones[1].callback;
     await e.entregar(({ dato }) => dato.tipo === 'cerrado');
@@ -683,7 +717,7 @@ test('el ingreso vence a los treinta segundos y sin cookie pide un desafío nuev
   await e.avanzar(1);
   await ingreso;
   assert.equal(e.pedidos[1].init.signal.aborted, true);
-  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', {});
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'uno' });
   comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
   assert.equal(e.configuraciones.at(-1).nonce, 'dos');
   cuerpo.resolve(await pase(paseDe('atrasado')).json());

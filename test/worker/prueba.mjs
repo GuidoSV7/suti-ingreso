@@ -62,9 +62,10 @@ export default {
     const entrada = await post('ventana', { credential: `${datos}.${base64url(new Uint8Array(firma))}` }, cookieReto);
     exigir(entrada.status === 200, `Ingreso falso rechazado: ${entrada.status}`);
     const cookies = entrada.headers.getSetCookie();
-    exigir(cookies.length === 2, 'No se conservaron ambos campos Set-Cookie');
-    const cookie = cookies.find((valor) => valor.startsWith('__Host-suti-renovacion=')).split(';', 1)[0];
-    const renovada = await post('renovar', {}, cookie);
+    exigir(cookies.length === 3, 'No se conservaron los tres campos Set-Cookie');
+    const cookie = cookies.filter((valor) => !valor.startsWith('__Host-suti-nonce-'))
+      .map((valor) => valor.split(';', 1)[0]).join('; ');
+    const renovada = await post('renovar', { intento: nonce }, cookie);
     exigir(renovada.status === 200, 'Falló la renovación');
     const { pase } = await renovada.json();
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));

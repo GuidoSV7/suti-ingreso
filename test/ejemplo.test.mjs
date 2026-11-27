@@ -129,8 +129,9 @@ test('la vuelta GIS comprueba CSRF y recupera la misma identidad que la ventana,
   const entrada = await post(pedir, 'ventana', { credential: ventana.credential }, ventana.vinculo);
   assert.equal(entrada.status, 200);
   assert.equal(entrada.headers.get('Location'), null);
-  assert.equal(entrada.headers.getSetCookie().length, 2);
-  assert.ok(entrada.headers.getSetCookie()[1].startsWith(`${ventana.nombre}=; Path=/; Max-Age=0;`));
+  assert.equal(entrada.headers.getSetCookie().length, 3);
+  assert.ok(entrada.headers.getSetCookie().some((valor) => valor.startsWith(`${ventana.nombre}=; Path=/; Max-Age=0;`)));
+  assert.ok(entrada.headers.getSetCookie().some((valor) => /^__Host-suti-intento=.+; HttpOnly; Secure; SameSite=Strict$/.test(valor)));
   const paseVentana = await entrada.json();
   assert.deepEqual(Object.keys(paseVentana).sort(), ['pase', 'vence']);
   assert.equal(fetchGoogle.mock.callCount(), 1);

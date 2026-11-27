@@ -26,7 +26,7 @@ type GIS = {
 
 type Pase = { pase: string; vence: number };
 type Respuesta<T> = { tipo: 'ok'; valor: T } | { tipo: 'invalida' | 'rechazada' }
-  | { tipo: 'reintentar'; desde: number };
+  | { tipo: 'reintentar'; desde: number; limitado?: boolean };
 type Aviso = { momento: number } & (
   { tipo: 'renovado' | 'ingreso'; valor: Pase; renovarEn: number }
   | { tipo: 'cerrado'; familia: string }
@@ -211,6 +211,8 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   let consulta: Consulta | undefined;
   let demora = 1000;
   let proxima = 0;
+  let renovarDesde = 0;
+  let ventanaDesde = 0;
   let cancelarAlarma: (() => void) | undefined;
   let cola: Promise<unknown> = Promise.resolve();
   let renovacion: Promise<string | null> | undefined;
@@ -259,6 +261,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   function aplicar(aviso: Aviso, propio: boolean): void {
     const definitivo = aviso.tipo === 'cerrado' || aviso.tipo === 'invalida';
     if (vida.signal.aborted) return;
+    if (aviso.tipo === 'esperar') renovarDesde = Math.max(renovarDesde, aviso.desde);
     const familia = aviso.tipo === 'renovado' || aviso.tipo === 'ingreso' ? familiaDe(aviso.valor.pase) : undefined;
     if (familia || aviso.tipo === 'cerrado') {
       const ahora = momento();
@@ -376,7 +379,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
           body: JSON.stringify(cuerpo), signal: control.signal,
         });
         control.signal.throwIfAborted();
-        if (r.status === 429 || r.status >= 500) return { tipo: 'reintentar', desde: fechaReintento(r.headers.get('Retry-After')) };
+        if (r.status === 429 || r.status >= 500) return { tipo: 'reintentar', desde: fechaReintento(r.headers.get('Retry-After')), limitado: r.status === 429 };
         const dato: unknown = r.status === 204 ? undefined : await r.json().catch(() => undefined);
         if (r.status === 401 && campos(dato).motivo === 'sesion-invalida') return { tipo: 'invalida' };
         if (!r.ok) return { tipo: 'rechazada' };
@@ -422,14 +425,15 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     }
   }
 
-  function renovar(explicita = false, desdeCookie = false): Promise<string | null> {
+  function renovar(explicita = false, intento?: string): Promise<string | null> {
+    const desdeCookie = !!intento;
     if (vida.signal.aborted || cierre || (invalidada && !explicita)) {
       return Promise.resolve(desdeCookie ? null : obtenerPase());
     }
     if (renovacion) {
       const era = epoca;
-      return desdeCookie || (invalidada && explicita)
-        ? renovacion.then(() => era === epoca ? renovar(true, desdeCookie) : null) : renovacion;
+      return desdeCookie || (invalidada && explicita) || (!explicita && revalidando)
+        ? renovacion.then(() => era === epoca ? renovar(explicita, intento) : null) : renovacion;
     }
     if (!desdeCookie && Date.now() < proxima) return Promise.resolve(obtenerPase());
     const revalidar = invalidada || desdeCookie;
@@ -446,13 +450,15 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     const vio = revision;
     const arranque = !actual;
     const vigente = () => !vida.signal.aborted && !cierre && (!invalidada || desdeCookie) && epoca === era;
-    const turno = () => vigente() && (desdeCookie || revision === vio);
-    renovacion = encolar(async () => {
+    const turno = () => vigente() && (desdeCookie ? Date.now() >= renovarDesde : revision === vio);
+    let enviado = false;
+    const ejecutar = async () => {
       let recuperado: string | null = null;
       await conCandado(async () => {
-        if (!revalidar) await consultarPar(arranque, turno);
+        if (!revalidar || desdeCookie) await consultarPar(arranque, turno);
         if (!turno()) return;
-        const r = await pedir('renovar', {}, leerPase);
+        enviado = true;
+        const r = await pedir('renovar', intento ? { intento } : {}, leerPase);
         if (!vigente()) return;
         const horaAviso = momento();
         if (r.tipo === 'ok') {
@@ -464,10 +470,17 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
             if (anterior) emitir(entradas, recuperado);
           }
         } else if (r.tipo === 'invalida') publicar({ tipo: 'invalida', momento: horaAviso });
-        else publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
+        else if (!desdeCookie || r.tipo !== 'rechazada') publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
       }, turno);
       return desdeCookie ? recuperado : obtenerPase();
-    }).finally(() => { renovacion = undefined; revalidando = false; });
+    };
+    renovacion = (async () => {
+      for (;;) {
+        while (desdeCookie && vigente() && !turno()) await esperar(renovarDesde, vida.signal, true);
+        const pase = await encolar(ejecutar);
+        if (!desdeCookie || enviado || !vigente()) return pase;
+      }
+    })().finally(() => { renovacion = undefined; revalidando = false; });
     return renovacion;
   }
 
@@ -500,11 +513,16 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     boton = { contenedor, control };
     const vigente = () => !control.signal.aborted;
     const gis = await mientrasVivo(cargarGIS(), control.signal);
-    const r = await reintentar(() => pedir('nonce', { modo }, (dato) => {
+    const pedirNonce = () => pedir('nonce', { modo }, (dato) => {
       const { nonce } = campos(dato);
       return typeof nonce === 'string' && nonce ? nonce : undefined;
-    }), vigente, control.signal);
+    });
+    const r = await reintentar(async () => {
+      while (vigente() && Date.now() < ventanaDesde) await esperar(ventanaDesde, control.signal);
+      return vigente() ? pedirNonce() : { tipo: 'rechazada' };
+    }, vigente, control.signal);
     if (!vigente()) throw control.signal.reason;
+    if (Date.now() < ventanaDesde) return mostrarBoton(contenedor);
     if (r.tipo !== 'ok') throw new Error('No se pudo preparar el ingreso con Google.');
     const config = { client_id: opciones.clienteGoogle, nonce: r.valor, auto_select: false } as const;
     if (modo === 'redireccion') gis.initialize({ ...config, ux_mode: 'redirect', login_uri: `${prefijo}/redireccion` });
@@ -515,10 +533,11 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         if (usado || !vigente() || typeof credential !== 'string' || !credential) return;
         usado = true;
         const era = epoca;
-        const habilitado = () => vigente() && Date.now() < vence;
-        const operacion = { incierta: false, confirmada: false };
+        const habilitado = () => vigente() && Date.now() < vence && Date.now() >= ventanaDesde;
+        const operacion = { incierta: false, confirmada: false, reintentarDesde: 0 };
         await encolar(() => conCandado(async () => {
           const intento = await pedir('ventana', { credential }, leerPase);
+          if (intento.tipo === 'reintentar' && intento.limitado) ventanaDesde = operacion.reintentarDesde = fechaProxima(intento.desde, 1000);
           // Remontar cancela callbacks no enviados, no un ingreso ya enviado.
           if (vida.signal.aborted || era !== epoca) return;
           operacion.incierta = intento.tipo === 'reintentar';
@@ -528,8 +547,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         }, habilitado));
         if (vida.signal.aborted || era !== epoca) return;
         if (operacion.incierta) {
-          // Consultar la cookie fuera del candado: iniciar toma su propio turno.
-          const recuperado = await iniciar(true);
+          const recuperado = operacion.reintentarDesde ? null : await iniciar(r.valor);
           if (!vigente() || era !== epoca) return;
           if (!recuperado) { await remontar(contenedor); return; }
           operacion.confirmada = true;
@@ -602,8 +620,8 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     salidas.clear();
   }
 
-  function iniciar(desdeCookie = false): Promise<string | null> {
-    return renovar(true, desdeCookie);
+  function iniciar(intento?: string): Promise<string | null> {
+    return renovar(true, intento);
   }
 
   async function remontar(contenedor: HTMLElement): Promise<void> {

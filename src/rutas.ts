@@ -1,3 +1,4 @@
+import { huellaSecreto, utf8 } from './cripto-sesion.js';
 import { crearLimiteInvalidos, resolverConexion, type ResolverClaveConexion } from './limites.js';
 import { crearAlmacenNoncesMemoria, type AlmacenNonces, type ModoIngreso } from './nonce.js';
 import type { CredencialCierre } from './sesion.js';
@@ -40,6 +41,7 @@ export interface OpcionesRutas {
 const EDAD_NONCE = 300;
 const EDAD_RENOVACION = 30 * 24 * 60 * 60;
 const RENOVACION = '__Host-suti-renovacion';
+const INTENTO = '__Host-suti-intento';
 const JWKS = '/.well-known/jwks.json';
 const MAX_CUERPO = 16_384;
 const MAX_CABECERA_CREDENCIAL = 16_384;
@@ -180,6 +182,12 @@ function emitir(cabeceras: Headers, sesion: EmisionRutas, destino?: string) {
   return resultado;
 }
 
+async function emitirVinculo(resultado: Response, nonce: string, secreto: string) {
+  const prueba = `${nonce}.${await huellaSecreto(utf8(secreto))}`;
+  resultado.headers.append('Set-Cookie', cookie(INTENTO, prueba, EDAD_RENOVACION, 'Strict'));
+  return resultado;
+}
+
 export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promise<Response> {
   const { prefijo = '/ingreso', paginaRedireccion, sesiones, validarGoogle, claveConexion,
     ahora = Date.now, almacenNonces = crearAlmacenNoncesMemoria() } = opciones;
@@ -241,7 +249,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
     senal?.throwIfAborted();
     const resultado = emitir(cabeceras, sesion, modo === 'redireccion' ? paginaRedireccion : undefined);
     resultado.headers.append('Set-Cookie', cookie(cookieNonce(consumido), '', 0, modo === 'ventana' ? 'Strict' : 'None'));
-    return resultado;
+    return modo === 'ventana' ? emitirVinculo(resultado, consumido, sesion.secreto) : resultado;
   }
 
   async function redirigirIngreso(pedido: Request, cabeceras: Headers): Promise<Response> {
@@ -341,11 +349,19 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         const familia = await sesiones.confirmarCierre(credencial);
         return familia ? respuesta(cabeceras, 200, { estado: 'cerrado', familia }) : fallo(cabeceras, 401, 'cierre-no-confirmado');
       }
-      if (!OBJETO_VACIO.test(cuerpo)) return invalido();
+      const intento = unCampoJson(cuerpo, 'intento');
+      if (intento === undefined && !OBJETO_VACIO.test(cuerpo)) return invalido();
       const secreto = leerCookie(pedido, RENOVACION);
+      const prueba = !pedido.headers.get('Cookie')?.includes(',') && leerCookie(pedido, INTENTO); // Evitar cookies combinadas.
+      const nonce = prueba ? prueba.slice(0, 22) : undefined;
+      const vinculo = secreto && nonce && esValorNonce(nonce) && prueba === `${nonce}.${await huellaSecreto(utf8(secreto))}`
+        ? nonce : undefined;
+      if (intento !== undefined && intento !== vinculo) return fallo(cabeceras, 409, 'ingreso-no-confirmado');
       if (!secreto) return fallo(cabeceras, 401, 'sesion-invalida');
       const sesion = await sesiones.renovar(secreto);
-      return sesion ? emitir(cabeceras, sesion) : fallo(cabeceras, 401, 'sesion-invalida');
+      if (!sesion) return fallo(cabeceras, 401, 'sesion-invalida');
+      const resultado = emitir(cabeceras, sesion);
+      return vinculo ? await emitirVinculo(resultado, vinculo, sesion.secreto) : resultado;
     } catch {
       return fallo(cabeceras, 503, ruta === 'cerrar' ? 'cierre-no-confirmado' : 'servicio-no-disponible');
     }

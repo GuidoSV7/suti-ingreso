@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { crearAlmacenNoncesMemoria, crearRutas } from '../dist/rutas.js';
 
@@ -37,8 +38,9 @@ function entorno(cambio = {}) {
       renovar(secreto) {
         llamadas.renovar.push(secreto);
         if (!sesiones.delete(secreto)) return null;
-        sesiones.add('secreto-nuevo');
-        return { pase: 'pase-nuevo', vence: 901, secreto: 'secreto-nuevo' };
+        const siguiente = secreto === 'secreto-nuevo' ? 'secreto-siguiente' : 'secreto-nuevo';
+        sesiones.add(siguiente);
+        return { pase: 'pase-nuevo', vence: 901, secreto: siguiente };
       },
       confirmarCierre({ secreto }) {
         llamadas.cerrar.push(secreto);
@@ -115,11 +117,49 @@ const atributosRenovacion = '; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSi
 const borrarDesafio = ({ cookie }, modo = 'Strict') =>
   `${cookie.split('=')[0]}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=${modo}`;
 
+const pruebaIntento = (nonce, secreto) =>
+  `__Host-suti-intento=${nonce}.${createHash('sha256').update(secreto).digest('base64url')}`;
+const parCookie = (valor) => valor.split(';', 1)[0];
+
 async function entrada(res, d) {
   await respuesta(res, 200, { pase: 'pase-entrada', vence: 900 });
-  assert.deepEqual(res.headers.getSetCookie(), [RENOVACION + '=secreto-entrada' + atributosRenovacion, borrarDesafio(d)]);
+  assert.deepEqual(res.headers.getSetCookie(), [RENOVACION + '=secreto-entrada' + atributosRenovacion, borrarDesafio(d),
+    pruebaIntento(d.nonce, 'secreto-entrada') + atributosRenovacion]);
   assert.equal(res.headers.get('Location'), null);
 }
+
+test('renovar intento: rechaza una sesión ajena y pruebas ausentes, malformadas o duplicadas antes de tocar la sesión', async () => {
+  const e = entorno();
+  const a = await desafio(e.rutas);
+  const ingreso = await ventana(e.rutas, e.firmar(a.nonce), a.cookie);
+  const [actual, , prueba] = ingreso.headers.getSetCookie().map(parCookie);
+  const { nonce: otro } = await desafio(e.rutas);
+  for (const [intento, cookie] of [
+    [otro, actual], [otro, `${actual}; ${prueba}`], [a.nonce, actual], [a.nonce, prueba],
+    [a.nonce, `${actual}; __Host-suti-intento=malformado`], [a.nonce, `${actual}; ${prueba}; ${prueba}`],
+  ]) await error(await json(e.rutas, '/ingreso/renovar', { intento }, { cookie }), 409, 'ingreso-no-confirmado');
+  assert.deepEqual(e.llamadas.renovar, []);
+  const normal = await json(e.rutas, '/ingreso/renovar', {}, { cookie: actual });
+  await respuesta(normal, 200, { pase: 'pase-nuevo', vence: 901 });
+  assert.deepEqual(normal.headers.getSetCookie(), [RENOVACION + '=secreto-nuevo' + atributosRenovacion]);
+});
+
+test('renovar intento: acepta el popup exacto y mantiene el vínculo al girar con y sin intento', async () => {
+  const e = entorno();
+  const d = await desafio(e.rutas);
+  const ingreso = await ventana(e.rutas, e.firmar(d.nonce), d.cookie);
+  const [actual, , prueba] = ingreso.headers.getSetCookie().map(parCookie);
+  const renovar = (cuerpo, cookie) => json(e.rutas, '/ingreso/renovar', cuerpo, { cookie });
+  const girada = await renovar({ intento: d.nonce }, `${actual}; ${prueba}`);
+  await respuesta(girada, 200, { pase: 'pase-nuevo', vence: 901 });
+  const [nueva, nuevaPrueba] = girada.headers.getSetCookie().map(parCookie);
+  await error(await renovar({ intento: d.nonce }, `${nueva}; ${prueba}`), 409, 'ingreso-no-confirmado');
+  const normal = await renovar({}, `${nueva}; ${nuevaPrueba}`);
+  await respuesta(normal, 200, { pase: 'pase-nuevo', vence: 901 });
+  assert.deepEqual(normal.headers.getSetCookie(), [RENOVACION + '=secreto-siguiente' + atributosRenovacion,
+    pruebaIntento(d.nonce, 'secreto-siguiente') + atributosRenovacion]);
+  assert.deepEqual(e.llamadas.renovar, ['secreto-entrada', 'secreto-nuevo']);
+});
 
 test('ventana: el nonce depende de la cookie y del modo, y se usa una vez sin mezclar pestañas', async () => {
   const e = entorno();
