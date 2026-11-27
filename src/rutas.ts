@@ -113,17 +113,21 @@ function aleatorio() {
     .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-async function leerCuerpo(pedido: Request): Promise<string | 400 | 413> {
+async function leerCuerpo(pedido: Request, senal?: AbortSignal): Promise<string | 400 | 413> {
+  senal?.throwIfAborted();
   const longitud = pedido.headers.get('Content-Length');
   if (longitud && /^\d+$/.test(longitud) && Number(longitud) > MAX_CUERPO) return 413;
   if (!pedido.body) return 400;
   const lector = pedido.body.getReader();
+  const cancelar = () => { void lector.cancel().catch(() => {}); };
+  senal?.addEventListener('abort', cancelar, { once: true });
   const decodificador = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let bytes = 0;
   let texto = '';
   try {
     for (;;) {
       const { value, done } = await lector.read();
+      senal?.throwIfAborted();
       if (done) return texto + decodificador.decode();
       bytes += value.byteLength;
       if (bytes > MAX_CUERPO) {
@@ -136,6 +140,7 @@ async function leerCuerpo(pedido: Request): Promise<string | 400 | 413> {
     void lector.cancel().catch(() => {});
     return 400;
   } finally {
+    senal?.removeEventListener('abort', cancelar);
     lector.releaseLock();
   }
 }
@@ -160,12 +165,17 @@ function leerFormulario(cuerpo: string) {
   }
 }
 
+function volver(cabeceras: Headers, destino: string): Response {
+  const resultado = respuesta(cabeceras, 303);
+  resultado.headers.set('Location', destino);
+  return resultado;
+}
+
 function emitir(cabeceras: Headers, sesion: EmisionRutas, destino?: string) {
   if (!sesion.secreto || OCTETO_COOKIE_INVALIDO.test(sesion.secreto)) throw new TypeError('Secreto de renovación inválido');
   const resultado = destino === undefined
     ? respuesta(cabeceras, 200, { pase: sesion.pase, vence: sesion.vence })
-    : respuesta(cabeceras, 303);
-  if (destino !== undefined) resultado.headers.set('Location', destino);
+    : volver(cabeceras, destino);
   resultado.headers.append('Set-Cookie', cookie(RENOVACION, sesion.secreto, EDAD_RENOVACION, 'Strict'));
   return resultado;
 }
@@ -186,13 +196,13 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
   rutas.set(prefijo + JWKS, 'jwks');
   const registrarInvalido = crearLimiteInvalidos();
 
-  async function ingreso(pedido: Request, cabeceras: Headers, comprobante: string, modo: ModoIngreso) {
+  async function ingreso(pedido: Request, cabeceras: Headers, comprobante: string, modo: ModoIngreso, senal?: AbortSignal) {
     let consumido: string | undefined;
     let falloAlmacen = false;
     let seIntentoConsumir = false;
     let validando = true;
     async function consumirNonce(nonce: string): Promise<boolean> {
-      if (!validando || seIntentoConsumir) return false;
+      if (!validando || seIntentoConsumir || senal?.aborted) return false;
       seIntentoConsumir = true;
       if (!esValorNonce(nonce)) return false;
       const vinculo = leerCookie(pedido, cookieNonce(nonce));
@@ -212,12 +222,14 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
     } finally {
       validando = false;
     }
+    senal?.throwIfAborted();
     if (falloAlmacen) return fallo(cabeceras, 503, 'verificacion-no-disponible');
     if (!google.ok && (google.motivo === 'google-no-disponible' || google.motivo === 'verificacion-no-disponible')) {
       return fallo(cabeceras, 503, google.motivo);
     }
     if (!google.ok || !consumido) {
       const conexion = await resolverConexion(claveConexion, pedido);
+      senal?.throwIfAborted();
       const espera = registrarInvalido(conexion, ahora());
       if (espera !== undefined) {
         cabeceras.set('Retry-After', String(espera));
@@ -225,9 +237,39 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       }
       return fallo(cabeceras, espera === undefined ? 401 : 429, 'comprobante-invalido');
     }
-    const resultado = emitir(cabeceras, await sesiones.entrar(google.persona), modo === 'redireccion' ? paginaRedireccion : undefined);
+    const sesion = await sesiones.entrar(google.persona);
+    senal?.throwIfAborted();
+    const resultado = emitir(cabeceras, sesion, modo === 'redireccion' ? paginaRedireccion : undefined);
     resultado.headers.append('Set-Cookie', cookie(cookieNonce(consumido), '', 0, modo === 'ventana' ? 'Strict' : 'None'));
     return resultado;
+  }
+
+  async function redirigirIngreso(pedido: Request, cabeceras: Headers): Promise<Response> {
+    const control = new AbortController();
+    let terminar!: () => void;
+    const fin = new Promise<Response>((resolver) => {
+      terminar = () => {
+        resolver(volver(cabeceras, paginaRedireccion));
+        control.abort();
+      };
+    });
+    if (pedido.signal.aborted) { terminar(); return fin; }
+    pedido.signal.addEventListener('abort', terminar, { once: true });
+    const alarma = setTimeout(terminar, 30_000);
+    try {
+      return await Promise.race([fin, (async () => {
+        const cuerpo = await leerCuerpo(pedido, control.signal);
+        control.signal.throwIfAborted();
+        if (cuerpo === 413) return fallo(cabeceras, 413, 'cuerpo-demasiado-grande');
+        const formulario = cuerpo === 400 ? undefined : leerFormulario(cuerpo);
+        if (!formulario) return fallo(cabeceras, 400, 'pedido-invalido');
+        if (formulario.csrf !== leerCookie(pedido, 'g_csrf_token')) return fallo(cabeceras, 403, 'csrf-invalido');
+        return ingreso(pedido, cabeceras, formulario.comprobante, 'redireccion', control.signal);
+      })()]);
+    } finally {
+      clearTimeout(alarma);
+      pedido.signal.removeEventListener('abort', terminar);
+    }
   }
 
   return async (pedido) => {
@@ -262,6 +304,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       if (usaCors && pedido.headers.get('X-Suti-Ingreso') !== '1') return fallo(cabeceras, 403, 'cabecera-invalida');
       const mime = ruta === 'redireccion' ? MIME_FORMULARIO : MIME_JSON;
       if (!mime.test(pedido.headers.get('Content-Type') ?? '')) return fallo(cabeceras, 415, 'tipo-no-admitido');
+      if (ruta === 'redireccion') return await redirigirIngreso(pedido, cabeceras);
       const cuerpo = await leerCuerpo(pedido);
       if (cuerpo === 413) return fallo(cabeceras, 413, 'cuerpo-demasiado-grande');
       const invalido = () => fallo(cabeceras, 400, ruta === 'cerrar' ? 'cierre-no-confirmado' : 'pedido-invalido');
@@ -282,12 +325,6 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       if (ruta === 'ventana') {
         const comprobante = unCampoJson(cuerpo, 'credential');
         return comprobante ? await ingreso(pedido, cabeceras, comprobante, ruta) : invalido();
-      }
-      if (ruta === 'redireccion') {
-        const formulario = leerFormulario(cuerpo);
-        if (!formulario) return invalido();
-        if (formulario.csrf !== leerCookie(pedido, 'g_csrf_token')) return fallo(cabeceras, 403, 'csrf-invalido');
-        return await ingreso(pedido, cabeceras, formulario.comprobante, ruta);
       }
       if (ruta === 'cerrar') {
         const pase = unCampoJson(cuerpo, 'pase');

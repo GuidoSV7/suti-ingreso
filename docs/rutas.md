@@ -24,13 +24,15 @@ Las rutas de la tabla usan el prefijo, salvo la raíz de JWKS. Todos los POST ti
 | --- | --- | --- |
 | `POST /nonce` | JSON `{"modo":"ventana"}` o `{"modo":"redireccion"}` | `200 {nonce}` y cookie del desafío |
 | `POST /ventana` | JSON `{"credential":"…"}` | `200 {pase, vence}`, cookie de renovación y borrado de la cookie del desafío |
-| `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion`, cookie de renovación y borrado de la cookie del desafío |
+| `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion`: con cookies al completar el ingreso; sin cookies si vence el plazo de 30 segundos |
 | `POST /renovar` | JSON `{}` y cookie de renovación | `200 {pase, vence}` y la nueva cookie de renovación |
 | `POST /cerrar` | JSON `{"pase":"…"}`; solo con `{}` usa la cookie de renovación recibida | `200 {"estado":"cerrado","familia":"…"}`; no emite cookies |
 | `GET /quien-soy` | `Authorization: Bearer <pase>` | `200 {usuario, vence, via, extra}` (`extra` se omite si no se definió) |
 | `GET /.well-known/jwks.json` | Sin credenciales; también disponible en `/ingreso/.well-known/jwks.json` con el prefijo por defecto | `200` con el JWKS público |
 
 En el navegador, los cuatro POST JSON llevan `Content-Type: application/json`, `X-Suti-Ingreso: 1`, `credentials: 'include'` y un `Origin` de la lista cerrada. Si la página y la API tienen orígenes distintos, deben ser del mismo sitio para que el navegador envíe las cookies `SameSite=Strict`. Los POST JSON y `quien-soy` admiten `OPTIONS`; el preflight comprueba el método y las cabeceras solicitadas, sin leer credenciales. CORS concede el origen exacto y credenciales solo a los orígenes permitidos, con `Vary: Origin`. `quien-soy` admite pedidos de servidor sin `Origin`, pero no de un origen ajeno. JWKS y la vuelta del formulario no usan CORS.
+
+El plazo de redirección empieza antes de leer el formulario y abarca la verificación y la espera por la sesión. Si vence, el servidor deja de esperar, no inicia una sesión nueva y no emite cookies; una escritura ya iniciada en el almacén puede terminar después. Si el navegador no completa la vuelta, reabrí la app y consultá la cookie con `iniciar()` en lugar de reenviar el formulario.
 
 En ambos modos, pasá el `nonce` devuelto a Google antes de iniciar el ingreso. En redirección, configurá `login_uri` con la URL HTTPS de `/redireccion`. El POST de Google es `application/x-www-form-urlencoded`: los campos `credential` y `g_csrf_token` deben aparecer exactamente una vez y no estar vacíos; se ignoran los demás campos, por ejemplo `select_by`. El token CSRF debe coincidir con **una sola** cookie `g_csrf_token`. Esa cookie de Google no reemplaza la cookie del desafío de Suti. La vuelta es una ruta local fija, en el mismo host que recibe el formulario, sin consulta, fragmento, pase ni comprobante. Una vez en la página, `renovar` obtiene el pase en memoria.
 

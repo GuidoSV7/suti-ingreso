@@ -364,7 +364,7 @@ test('cerrar espera también un ingreso en ventana ya enviado y descarta su pase
   const entraron = [];
   a.alEntrar((valor) => entraron.push(valor));
   const pendiente = diferida();
-  e.poner(respuesta({ nonce: 'desafío' }), () => pendiente.promise, cerrado());
+  e.poner(respuesta({ nonce: 'desafío' }), () => pendiente.promise, cerrado(), respuesta({ nonce: 'nuevo' }));
   const mostrando = a.mostrarBoton(nodo());
   e.cargarGoogle();
   await mostrando;
@@ -381,7 +381,9 @@ test('cerrar espera también un ingreso en ventana ya enviado y descarta su pase
   assert.equal(cierre.estado, 'confirmado');
   await callback({ credential: 'comprobante-tardío' });
   comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/cerrar', {});
-  assert.equal(e.pedidos.length, 3);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.equal(e.pedidos.length, 4);
+  assert.equal(e.configuraciones.at(-1).nonce, 'nuevo');
   assert.deepEqual(entraron, []);
   assert.equal(a.obtenerPase(), null);
 });
@@ -587,6 +589,106 @@ test('un ingreso enviado se aplica una sola vez aunque se remonte el botón', as
   assert.deepEqual(entradas, [valor]);
   assert.equal(nuevoNodo.textContent, 'botón nuevo');
   assert.equal(e.pedidos.length, 3);
+});
+
+test('un ingreso en ventana acepta un cuerpo entregado a los seis segundos', async (t) => {
+  const e = entorno(t);
+  const a = e.cliente(), cuerpo = diferida(), valor = paseDe('lento');
+  const entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(respuesta({ nonce: 'uno' }), { status: 200, ok: true, json: () => cuerpo.promise });
+  const montaje = a.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  await e.avanzar(6_000);
+  assert.equal(e.pedidos[1].init.signal.aborted, false);
+  cuerpo.resolve(await pase(valor).json());
+  await ingreso;
+  assert.deepEqual([a.obtenerPase(), entradas, e.pedidos.length], [valor, [valor], 2]);
+});
+
+test('un ingreso con respuesta cortada recupera la cookie sin reenviar el comprobante', async (t) => {
+  const e = entorno(t);
+  const a = e.cliente(), valor = paseDe('recuperado');
+  const entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('Respuesta cortada'); }, pase(valor));
+  const montaje = a.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  assert.equal(e.pedidos.length, 3);
+  comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential: 'comprobante' });
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', {});
+  await ingreso;
+  assert.deepEqual([a.obtenerPase(), entradas], [valor, [valor]]);
+});
+
+for (const recuperaB of [false, true]) {
+  test(`un cierre confirmado demorado de A se aplica durante la recuperación del popup (${recuperaB ? 'con B' : 'sin B'})`, async (t) => {
+    const e = entorno(t, { coordinar: true });
+    const a = e.cliente(), otra = e.cliente();
+    const pendiente = diferida(), anterior = paseDe('a'), nuevo = paseDe('b', familiaB);
+    const eventos = [];
+    a.alSalir(() => eventos.push('salió'));
+    e.poner(pase(anterior), cerrado(), respuesta({ nonce: 'uno' }),
+      () => { throw new TypeError('Respuesta cortada'); }, () => pendiente.promise,
+      respuesta({ nonce: 'dos' }), respuesta({ nonce: 'tres' }));
+    assert.equal(await iniciarCoordinado(e, a), anterior);
+    await e.entregar();
+    a.alEntrar((p) => eventos.push(p));
+    await otra.cerrar();
+    const montaje = a.mostrarBoton(nodo());
+    e.cargarGoogle();
+    await montaje;
+    const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+    await vaciar();
+    assert.equal(e.pedidos.length, 5);
+    comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', {});
+    await a.mostrarBoton(nodo());
+    const callbackDemorado = e.configuraciones[1].callback;
+    await e.entregar(({ dato }) => dato.tipo === 'cerrado');
+    assert.equal(a.obtenerPase(), null);
+    assert.deepEqual(eventos, ['salió']);
+    await callbackDemorado({ credential: 'no se debe enviar' });
+    pendiente.resolve(recuperaB ? pase(nuevo) : invalida());
+    await ingreso;
+    await e.entregar();
+    assert.equal(a.obtenerPase(), recuperaB ? nuevo : null);
+    assert.deepEqual(eventos, recuperaB ? ['salió', nuevo] : ['salió']);
+    assert.equal(e.pedidos.length, 7);
+    comprobarPedido(e.pedidos[6], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+    assert.equal(e.configuraciones.at(-1).nonce, 'tres');
+  });
+}
+
+test('el ingreso vence a los treinta segundos y sin cookie pide un desafío nuevo', async (t) => {
+  const e = entorno(t);
+  const a = e.cliente(), cuerpo = diferida();
+  const entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(respuesta({ nonce: 'uno' }), { status: 200, ok: true, json: () => cuerpo.promise },
+    respuesta({ motivo: 'sesion-invalida' }, 401), respuesta({ nonce: 'dos' }));
+  const montaje = a.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  await e.avanzar(29_999);
+  assert.equal(e.pedidos[1].init.signal.aborted, false);
+  assert.equal(e.pedidos.length, 2);
+  await e.avanzar(1);
+  await ingreso;
+  assert.equal(e.pedidos[1].init.signal.aborted, true);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', {});
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.equal(e.configuraciones.at(-1).nonce, 'dos');
+  cuerpo.resolve(await pase(paseDe('atrasado')).json());
+  await vaciar();
+  assert.deepEqual([a.obtenerPase(), entradas, e.pedidos.length], [null, [], 4]);
 });
 
 for (const fase of ['fetch', 'cuerpo']) {
@@ -845,13 +947,38 @@ test('una tercera pestaña no acepta un pase anterior a un cierre confirmado que
   assert.deepEqual([c.obtenerPase(), entradas, e.pedidos.length], [nuevo, [nuevo], 3]);
 });
 
+test('un cierre confirmado en otra pestaña cancela el callback de un popup que aún no envió el ingreso', async (t) => {
+  const e = entorno(t, { coordinar: true });
+  const a = e.cliente(), otra = e.cliente();
+  const entradas = [];
+  const viejo = paseDe('a');
+  e.poner(pase(viejo), respuesta({ nonce: 'uno' }), cerrado(), respuesta({ nonce: 'dos' }));
+  assert.equal(await iniciarCoordinado(e, a), viejo);
+  await e.entregar();
+  a.alEntrar((p) => entradas.push(p));
+  const montaje = a.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  const anterior = e.configuraciones[0].callback;
+  await otra.cerrar();
+  await e.entregar();
+  await vaciar();
+  let resuelto = false;
+  void anterior({ credential: 'comprobante atrasado' }).then(() => { resuelto = true; });
+  await vaciar();
+  assert.deepEqual([a.obtenerPase(), entradas, e.pedidos.length, resuelto], [null, [], 4, true]);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.equal(e.configuraciones.at(-1).nonce, 'dos');
+});
+
 for (const [familia, aplica] of [[familiaB, true], [familiaA, false]]) {
   test(`el aviso atrasado de cierre de A solo descarta un ingreso remitido de la misma familia (${aplica ? 'B' : 'A'})`, async (t) => {
     const e = entorno(t, { coordinar: true });
     const a = e.cliente(), c = e.cliente();
     const viejo = paseDe('a'), nuevo = paseDe('nuevo', familia);
     const pendiente = diferida();
-    e.poner(pase(viejo), cerrado(), respuesta({ nonce: 'uno' }), () => pendiente.promise, respuesta({ nonce: 'dos' }));
+    e.poner(pase(viejo), cerrado(), respuesta({ nonce: 'uno' }), () => pendiente.promise,
+      respuesta({ nonce: 'dos' }), respuesta({ nonce: 'tres' }));
     assert.equal(await iniciarCoordinado(e, a), viejo);
     await e.entregar();
     const entradas = [];
@@ -872,7 +999,9 @@ for (const [familia, aplica] of [[familiaB, true], [familiaA, false]]) {
     await e.entregar();
     assert.equal(cierre.estado, 'confirmado');
     assert.deepEqual([a.obtenerPase(), c.obtenerPase(), entradas, e.pedidos.length],
-      aplica ? [nuevo, nuevo, [nuevo], 5] : [null, null, [], 5]);
+      aplica ? [nuevo, nuevo, [nuevo], 6] : [null, null, [], 6]);
+    comprobarPedido(e.pedidos[5], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+    assert.equal(e.configuraciones.at(-1).nonce, 'tres');
   });
 }
 

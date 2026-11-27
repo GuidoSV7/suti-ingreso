@@ -237,8 +237,12 @@ test('la página monta el botón GIS oficial a pedido y manda el comprobante de 
   assert.equal(peticiones.at(-1).opciones.headers.Authorization, `Bearer ${pase}`);
   assert.equal(elementos.resultado.textContent, 'Usuario: persona-suti');
   await elementos.cerrar.click();
-  assert.equal(peticiones.at(-1).url, `${origen}/ingreso/cerrar`);
-  assert.equal(peticiones.at(-1).opciones.body, JSON.stringify({ pase }));
+  assert.equal(peticiones.at(-2).url, `${origen}/ingreso/cerrar`);
+  assert.equal(peticiones.at(-2).opciones.body, JSON.stringify({ pase }));
+  assert.equal(peticiones.at(-1).url, `${origen}/ingreso/nonce`);
+  assert.deepEqual(JSON.parse(peticiones.at(-1).opciones.body), { modo: 'ventana' });
+  await new Promise(setImmediate);
+  assert.equal(botones.length, 2);
   assert.equal(elementos.estado.textContent, 'Sin sesión.');
   assert.equal(elementos.resultado.textContent, '');
 });

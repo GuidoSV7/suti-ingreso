@@ -231,6 +231,58 @@ test('el almacén predeterminado admite 16.384 desafíos en total', async () => 
   assert.equal(almacen.consumir('1', 'ventana', 'vínculo', 0), true);
 });
 
+test('redirección: a los treinta segundos vuelve sin cookies y cancela la lectura del formulario', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const e = entorno();
+  let cancelado = false, lista = false;
+  const cuerpo = new ReadableStream({ cancel() { cancelado = true; } });
+  const vuelta = e.rutas(new Request(HOST + '/ingreso/redireccion', {
+    method: 'POST', duplex: 'half', headers: { Cookie: 'g_csrf_token=csrf', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: cuerpo,
+  })).then((r) => { lista = true; return r; });
+  t.mock.timers.tick(29_999);
+  await Promise.resolve();
+  assert.deepEqual([lista, cancelado], [false, false]);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.deepEqual([lista, cancelado], [true, true]);
+  const r = await vuelta;
+  await respuesta(r, 303);
+  assert.equal(r.headers.get('Location'), '/bienvenida');
+  assert.deepEqual(r.headers.getSetCookie(), []);
+  assert.deepEqual([e.llamadas.google, e.llamadas.entrar, e.sesiones.size], [[], [], 0]);
+});
+
+test('redirección: una verificación que termina después del plazo no crea una sesión', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const e = entorno();
+  let seguir;
+  const pausa = new Promise((resolver) => { seguir = resolver; });
+  let validado;
+  const llego = new Promise((resolver) => { validado = resolver; });
+  const validarGoogle = async (...args) => {
+    const resultado = await e.opciones.validarGoogle(...args);
+    validado();
+    await pausa;
+    return resultado;
+  };
+  const rutas = crearRutas({ ...e.opciones, validarGoogle });
+  const nuevo = await desafio(rutas, 'redireccion');
+  const datos = new URLSearchParams({ credential: e.firmar(nuevo.nonce), g_csrf_token: 'csrf' });
+  const vuelta = formulario(rutas, datos.toString(), `${nuevo.cookie}; g_csrf_token=csrf`);
+  await llego;
+  t.mock.timers.tick(30_000);
+  await new Promise(setImmediate);
+  // Desbloquear también contra la base, para que RED falle por aserción.
+  seguir();
+  const r = await vuelta;
+  await respuesta(r, 303);
+  assert.equal(r.headers.get('Location'), '/bienvenida');
+  assert.deepEqual(r.headers.getSetCookie(), []);
+  await new Promise(setImmediate);
+  assert.deepEqual([e.llamadas.google.length, e.llamadas.entrar, e.sesiones.size], [1, [], 0]);
+});
+
 test('redirección: Google envía formulario y doble CSRF; el éxito emite solo cookies y una vuelta fija', async () => {
   const e = entorno();
   const d = await desafio(e.rutas, 'redireccion');
