@@ -97,7 +97,7 @@ async function desafio(rutas, modo = 'ventana', prefijo = '/ingreso') {
   assert.match(nonce, /^[\w-]{22}$/);
   const [cookie, ...otras] = res.headers.getSetCookie();
   assert.deepEqual(otras, []);
-  assert.match(cookie, new RegExp(`^__Host-suti-nonce-${nonce}=[\\w-]{22}; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=${modo === 'ventana' ? 'Strict' : 'None'}$`));
+  assert.match(cookie, new RegExp(`^__Host-suti-nonce-${nonce}=[\\w-]{22}; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=${modo === 'ventana' ? 'Strict' : 'None'}$`));
   assert.notEqual(cookie.split('=')[1].split(';')[0], nonce);
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), ORIGEN);
   assert.equal(res.headers.get('Access-Control-Allow-Credentials'), 'true');
@@ -139,13 +139,13 @@ test('ventana: el nonce depende de la cookie y del modo, y se usa una vez sin me
   assert.deepEqual(e.llamadas.entrar, Array(2).fill({ sub: 'google-sub', correo: 'persona@example.test' }));
 });
 
-test('el consumo es atómico con dos manejadores que comparten el almacén y vence a los diez minutos', async () => {
+test('el consumo es atómico con dos manejadores que comparten el almacén y vence a los cinco minutos', async () => {
   const e = entorno({ almacenNonces: crearAlmacenNoncesMemoria() });
   const otraInstancia = crearRutas(e.opciones);
   const a = await desafio(e.rutas);
   const b = await desafio(e.rutas);
   const cred = e.firmar(a.nonce);
-  e.avanzar(599_999);
+  e.avanzar(299_999);
   const resultados = await Promise.all([ventana(e.rutas, cred, a.cookie), ventana(otraInstancia, cred, a.cookie)]);
   resultados.sort((x, y) => x.status - y.status);
   await entrada(resultados[0], a);
@@ -161,8 +161,71 @@ test('el almacén de memoria conserva los nonces activos al llenarse y recupera 
   await error(await json(e.rutas, '/ingreso/nonce', { modo: 'ventana' }), 503, 'servicio-no-disponible');
   await entrada(await ventana(e.rutas, e.firmar(a.nonce), a.cookie), a);
   await desafio(e.rutas);
-  e.avanzar(600_000);
+  e.avanzar(300_000);
   await desafio(e.rutas);
+});
+
+test('la conexión tiene 512 plazas; consumir o vencer un desafío libera su plaza', async () => {
+  let conexion = 'wifi-1';
+  const e = entorno({ claveConexion: () => conexion });
+  const pedir = () => json(e.rutas, '/ingreso/nonce', { modo: 'ventana' });
+  const primero = await pedir();
+  assert.equal(primero.status, 200);
+  const { nonce } = await primero.json();
+  const cookie = primero.headers.getSetCookie()[0].split(';')[0];
+  for (let i = 1; i < 512; i++) assert.equal((await pedir()).status, 200);
+  await error(await pedir(), 503, 'servicio-no-disponible');
+  conexion = 'wifi-2';
+  assert.equal((await pedir()).status, 200);
+  assert.equal((await ventana(e.rutas, e.firmar(nonce), cookie)).status, 200);
+  conexion = 'wifi-1';
+  e.avanzar(299_999);
+  assert.equal((await pedir()).status, 200);
+  await error(await pedir(), 503, 'servicio-no-disponible');
+  e.avanzar(1);
+  assert.equal((await pedir()).status, 200);
+});
+
+test('sin clave: el desafío 513 de un único grupo de claves vacías o ausentes se rechaza sin cookie', async () => {
+  let conexion;
+  const e = entorno({ claveConexion: () => conexion });
+  const primero = await desafio(e.rutas);
+  for (let i = 1; i < 512; i++) {
+    conexion = i % 2 === 0 ? undefined : '';
+    assert.equal((await json(e.rutas, '/ingreso/nonce', { modo: 'ventana' })).status, 200);
+  }
+  for (const vacia of [undefined, '']) {
+    conexion = vacia;
+    const res = await json(e.rutas, '/ingreso/nonce', { modo: 'ventana' });
+    await error(res, 503, 'servicio-no-disponible');
+    assert.equal(res.headers.get('Retry-After'), null);
+  }
+  await entrada(await ventana(e.rutas, e.firmar(primero.nonce), primero.cookie), primero);
+  await desafio(e.rutas);
+  await error(await json(e.rutas, '/ingreso/nonce', { modo: 'ventana' }), 503, 'servicio-no-disponible');
+});
+
+test('sin clave: una conexión sin identificar no agota el almacén ni bloquea la clave real sin-clave', async () => {
+  let conexion = '';
+  const e = entorno({ claveConexion: () => conexion });
+  const pedir = () => json(e.rutas, '/ingreso/nonce', { modo: 'ventana' });
+  // Se intentan tantas altas sin clave como plazas totales hay en el almacén.
+  for (let i = 0; i < 16_384; i++) await pedir();
+  for (const otra of ['sin-clave', 'otra-conexion']) {
+    conexion = otra;
+    const d = await desafio(e.rutas);
+    await entrada(await ventana(e.rutas, e.firmar(d.nonce), d.cookie), d);
+  }
+});
+
+test('el almacén predeterminado admite 16.384 desafíos en total', async () => {
+  const almacen = crearAlmacenNoncesMemoria();
+  const pendiente = { modo: 'ventana', vinculo: 'vínculo', vence: 300_000 };
+  for (let i = 0; i < 16_384; i++) assert.equal(almacen.guardar(String(i), pendiente, 0), true);
+  assert.equal(almacen.guardar('otro', pendiente, 0), false);
+  assert.equal(almacen.consumir('0', 'ventana', 'vínculo', 0), true);
+  assert.equal(almacen.guardar('otro', pendiente, 0), true);
+  assert.equal(almacen.consumir('1', 'ventana', 'vínculo', 0), true);
 });
 
 test('redirección: Google envía formulario y doble CSRF; el éxito emite solo cookies y una vuelta fija', async () => {
@@ -358,6 +421,36 @@ test('S24/S25: solo los comprobantes inválidos cuentan; pasan 150 ingresos vál
   await error(await ventana(e.rutas, 'falso-privado', d.cookie), 401, 'comprobante-invalido');
   assert.equal(e.llamadas.google.length, 165);
   assert.equal(new Set(e.llamadas.entrar.map(({ sub }) => sub)).size, 150);
+});
+
+test('las claves largas tienen Retry-After y no comparten contador con una clave corta igual a su resumen', async () => {
+  const larga = 'L'.repeat(257);
+  const resumen = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(larga)))]
+    .map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  let conexion = larga.slice(0, 256);
+  const e = entorno({ claveConexion: () => conexion });
+  const d = await desafio(e.rutas);
+  async function rechazar(estado, espera) {
+    const res = await ventana(e.rutas, 'falso', d.cookie);
+    await error(res, estado, 'comprobante-invalido');
+    assert.equal(res.headers.get('Retry-After'), espera);
+    assert.equal(res.headers.get('Access-Control-Expose-Headers'), espera === null ? null : 'Retry-After');
+  }
+  for (let i = 0; i < 10; i++) await rechazar(401, null);
+  await rechazar(429, '60');
+  conexion = larga;
+  for (let i = 0; i < 10; i++) await rechazar(401, null);
+  e.avanzar(1_001);
+  await rechazar(429, '59');
+  for (const corta of [resumen, `sha256:${resumen}`, 'L'.repeat(256) + 'X']) {
+    conexion = corta;
+    await rechazar(401, null);
+  }
+  conexion = larga;
+  await entrada(await ventana(e.rutas, e.firmar(d.nonce), d.cookie), d);
+  await rechazar(429, '59');
+  e.avanzar(58_999);
+  await rechazar(401, null);
 });
 
 test('una caída de Google o de la verificación no gasta el desafío ni añade un rechazo a la conexión', async () => {

@@ -1,4 +1,4 @@
-import { crearLimiteInvalidos } from './limites.js';
+import { crearLimiteInvalidos, resolverConexion, type ResolverClaveConexion } from './limites.js';
 import { crearAlmacenNoncesMemoria, type AlmacenNonces, type ModoIngreso } from './nonce.js';
 
 export { crearAlmacenNoncesMemoria, type AlmacenNonces, type DesafioNonce, type ModoIngreso } from './nonce.js';
@@ -28,13 +28,13 @@ export interface OpcionesRutas {
   sesiones: SesionesRutas;
   prefijo?: string;
   almacenNonces?: AlmacenNonces;
-  /** Obtener de los metadatos de transporte confiables del anfitrión, no del cliente. */
-  claveConexion?(pedido: Request): string | undefined;
+  /** Usar metadatos confiables del anfitrión. false desactiva los cupos por conexión. */
+  claveConexion?: ResolverClaveConexion | false;
   /** Reloj en milisegundos desde época Unix; por defecto Date.now. */
   ahora?(): number;
 }
 
-const EDAD_NONCE = 600;
+const EDAD_NONCE = 300;
 const EDAD_RENOVACION = 30 * 24 * 60 * 60;
 const RENOVACION = '__Host-suti-renovacion';
 const JWKS = '/.well-known/jwks.json';
@@ -213,7 +213,8 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       return fallo(cabeceras, 503, google.motivo);
     }
     if (!google.ok || !consumido) {
-      const espera = registrarInvalido(claveConexion?.(pedido), ahora());
+      const conexion = await resolverConexion(claveConexion, pedido);
+      const espera = registrarInvalido(conexion, ahora());
       if (espera !== undefined) {
         cabeceras.set('Retry-After', String(espera));
         if (cabeceras.has('Access-Control-Allow-Origin')) cabeceras.set('Access-Control-Expose-Headers', 'Retry-After');
@@ -267,7 +268,8 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         const nonce = aleatorio();
         const vinculo = aleatorio();
         const emitido = ahora();
-        if (!await almacenNonces.guardar(nonce, { modo, vinculo, vence: emitido + EDAD_NONCE * 1_000 }, emitido)) {
+        const conexion = await resolverConexion(claveConexion, pedido);
+        if (!await almacenNonces.guardar(nonce, { modo, vinculo, vence: emitido + EDAD_NONCE * 1_000 }, emitido, conexion)) {
           return fallo(cabeceras, 503, 'servicio-no-disponible');
         }
         cabeceras.append('Set-Cookie', cookie(cookieNonce(nonce), vinculo, EDAD_NONCE, modo === 'ventana' ? 'Strict' : 'None'));

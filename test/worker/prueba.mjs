@@ -1,4 +1,4 @@
-import { crearAlmacenMemoria, crearServidorIngreso, crearVerificadorPases } from './dist/servidor.js';
+import { claveConexionCloudflare, crearAlmacenMemoria, crearServidorIngreso, crearVerificadorPases } from './dist/servidor.js';
 
 function exigir(condicion, descripcion) {
   if (!condicion) throw new Error(descripcion);
@@ -20,6 +20,12 @@ export default {
     const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
     const { atender } = crearServidorIngreso({
       origenes: [origen], paginaRedireccion: '/', ahora,
+      // Cabecera simulada de un ingreso confiable y clave larga para ejercitar Web Crypto.
+      claveConexion(pedido) {
+        const ip = claveConexionCloudflare(pedido);
+        exigir(ip === '2001:db8::123', 'No se resolvió la IP de Cloudflare');
+        return ip.repeat(32);
+      },
       google: { cliente, fetch: async (url) => {
         exigir(url === 'https://www.googleapis.com/oauth2/v3/certs', 'URL JWKS inesperada');
         return Response.json({ keys: [googleJwk] }, { headers: { 'Cache-Control': 'max-age=60' } });
@@ -30,13 +36,22 @@ export default {
       },
     });
     const post = (ruta, datos, Cookie) => atender(new Request(`${origen}/ingreso/${ruta}`, {
-      method: 'POST', headers: { Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1', ...(Cookie && { Cookie }) },
+      method: 'POST', headers: {
+        Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1',
+        'CF-Connecting-IP': '2001:db8::123', ...(Cookie && { Cookie }),
+      },
       body: JSON.stringify(datos),
     }));
     const reto = await post('nonce', { modo: 'ventana' });
     exigir(reto.status === 200, 'No se emitió el desafío');
     const cookieReto = reto.headers.getSetCookie()[0].split(';', 1)[0];
     const { nonce } = await reto.json();
+    for (let i = 0; i < 11; i++) {
+      const rechazo = await post('ventana', { credential: 'falso' }, cookieReto);
+      exigir(rechazo.status === (i < 10 ? 401 : 429), 'Límite incorrecto para clave larga');
+      exigir(rechazo.headers.get('Retry-After') === (i < 10 ? null : '60'), 'Retry-After incorrecto');
+      exigir(rechazo.headers.getSetCookie().length === 0, 'Un rechazo emitió cookies');
+    }
     const utf8 = new TextEncoder();
     const parte = (valor) => base64url(utf8.encode(JSON.stringify(valor)));
     const datos = `${parte({ alg: 'RS256', kid: 'falsa' })}.${parte({

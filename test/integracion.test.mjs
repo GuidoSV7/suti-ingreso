@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { crearGoogleFalso } from './falso-google.mjs';
-import { crearAlmacenMemoria, crearServidorIngreso, crearVerificadorPases } from '../dist/servidor.js';
+import { crearAlmacenMemoria, crearAlmacenNoncesMemoria, crearServidorIngreso, crearVerificadorPases } from '../dist/servidor.js';
 
 const origen = 'https://evento.example';
 let instante;
@@ -14,17 +14,21 @@ before(async () => {
   firma = { kid: 'prueba-1', privada: par.privateKey, publica: par.publicKey };
 });
 
-function entorno() {
-  instante = 1_800_000_000_000;
-  const { atender, sesiones } = crearServidorIngreso({
+function configuracion(relojSesion) {
+  return {
     origenes: [origen], paginaRedireccion: '/', ahora: reloj,
     claveConexion: () => 'wifi-del-evento',
     google: { cliente: google.cliente, fetch: google.fetch },
     sesion: {
-      firma, almacen: crearAlmacenMemoria(), extra: () => ({ red: 'prueba' }),
+      reloj: relojSesion, firma, almacen: crearAlmacenMemoria(), extra: () => ({ red: 'prueba' }),
       claveSub: new Uint8Array(32).fill(1), claveRenovacion: new Uint8Array(32).fill(2),
     },
-  });
+  };
+}
+
+function entorno(relojSesion, cambios) {
+  instante = 1_800_000_000_000;
+  const { atender, sesiones } = crearServidorIngreso({ ...configuracion(relojSesion), ...cambios });
   const pedido = (ruta, init) => atender(new Request(`${origen}${ruta}`, init));
   const post = (ruta, datos, cookie) => pedido(`/ingreso/${ruta}`, {
     method: 'POST', body: JSON.stringify(datos), headers: {
@@ -48,6 +52,33 @@ function parCookie(respuesta, prefijo = '__Host-suti-renovacion=') {
   assert.ok(cookie);
   return cookie.split(';', 1)[0];
 }
+
+test('el servidor exige configurar claveConexion al construirse', () => {
+  const { claveConexion: _resolver, ...sinResolver } = configuracion();
+  const error = { name: 'TypeError', message: 'claveConexion debe ser una función o false (solo para pruebas o uso local)' };
+  assert.throws(() => crearServidorIngreso(sinResolver), error);
+  for (const claveConexion of [undefined, null, true, 'wifi', 0]) {
+    assert.throws(() => crearServidorIngreso({ ...sinResolver, claveConexion }), error);
+  }
+});
+
+test('claveConexion: false desactiva los dos cupos por conexión, no el tope global', async () => {
+  const e = entorno(undefined, { claveConexion: false });
+  for (let i = 0; i < 513; i++) await e.desafio('ventana');
+  for (let i = 0; i < 11; i++) {
+    const res = await e.post('ventana', { credential: 'falso' });
+    assert.equal(res.status, 401);
+    assert.equal(await res.text(), '{"motivo":"comprobante-invalido"}');
+    assert.equal(res.headers.get('Retry-After'), null);
+    assert.deepEqual(res.headers.getSetCookie(), []);
+  }
+  const acotado = entorno(undefined, { claveConexion: false, almacenNonces: crearAlmacenNoncesMemoria(1) });
+  await acotado.desafio('ventana');
+  const lleno = await acotado.post('nonce', { modo: 'ventana' });
+  assert.equal(lleno.status, 503);
+  assert.equal(await lleno.text(), '{"motivo":"servicio-no-disponible"}');
+  assert.deepEqual(lleno.headers.getSetCookie(), []);
+});
 
 test('ventana y formulario consumen un desafío ligado y comparten identidad, pase y renovación', async () => {
   const e = entorno();
@@ -125,4 +156,34 @@ test('entran 150 personas distintas en 298 segundos desde la misma conexión que
   }
   assert.equal(usuarios.size, 150);
   assert.equal(instante - inicio, 298_000);
+});
+
+
+test('sesión conserva su reloj explícito aunque la ruta y Google tengan otro', async () => {
+  const e = entorno(() => instante + 60_000);
+  const d = await e.desafio('ventana');
+  const credential = await google.comprobante({ cuerpo: { nonce: d.nonce } });
+  const res = await e.post('ventana', { credential }, d.cookie);
+  assert.equal(res.status, 200);
+  const { pase, vence } = await res.json();
+  assert.equal(vence, instante / 1_000 + 60 + 900);
+  assert.equal((await e.sesiones.verificar(pase)).ok, true);
+});
+
+test('450 desafíos simultáneos: 150 personas de la misma conexión entran tras dos recargas', async () => {
+  const e = entorno();
+  let desafios;
+  for (let carga = 0; carga < 3; carga++) {
+    desafios = await Promise.all(Array.from({ length: 150 }, () => e.desafio('ventana')));
+  }
+  const usuarios = new Set();
+  for (const [i, d] of desafios.entries()) {
+    const credential = await google.comprobante({ cuerpo: { nonce: d.nonce, sub: `recarga-${i}` } });
+    const res = await e.post('ventana', { credential }, d.cookie);
+    assert.equal(res.status, 200);
+    const persona = await e.sesiones.verificar((await res.json()).pase);
+    assert.equal(persona.ok, true);
+    usuarios.add(persona.usuario);
+  }
+  assert.equal(usuarios.size, 150);
 });
