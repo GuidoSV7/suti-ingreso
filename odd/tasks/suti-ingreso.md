@@ -33,7 +33,7 @@ Google le entrega a la página un comprobante firmado (un token de identidad) qu
   - **Informativos pendientes:** `R1-001`, presión sobre el cupo compartido al arrancar; `R1-002`, límite general de descargas que no se cubre con una cuota de ausencias; `R4-002`, un almacén remoto podría consumir el nonce después del plazo y rechazar su repetición.
 - **S3.** Comprueba el emisor (`accounts.google.com`, con o sin `https://`), que el destinatario sea el identificador de cliente configurado, y el vencimiento con un margen de reloj de 30 segundos.
 - **S4.** Identifica a la persona por el campo `sub`, nunca por el correo. El correo cambia; `sub` no.
-- **S5.** Exige un número de un solo uso (`nonce`): el servidor lo entrega antes del ingreso, vence a los 10 minutos, y el comprobante tiene que traerlo. Usado una vez, no vale más. Así un comprobante robado no se puede repetir.
+- **S5.** Exige un número de un solo uso (`nonce`): el servidor lo entrega antes del ingreso, vence a los 5 minutos por decisión del dueño (S35), y el comprobante tiene que traerlo. Usado una vez, no vale más. Así un comprobante robado no se puede repetir.
 - **S6.** Nunca lanza una excepción: devuelve la persona o un motivo fijo de rechazo. No escribe en el registro ni el comprobante ni el correo.
 
 ### Las dos formas de recibir el comprobante
@@ -84,6 +84,13 @@ El comprobante de Google vence en una hora y no se puede revocar: no sirve como 
 - **S30.** Renueva el pase antes de que venza. Con varias pestañas abiertas, renueva una sola y las demás esperan su resultado.
 - **S31.** Ofrece una función que devuelve un pase vigente, para que el proyecto la use en sus pedidos, y avisos de "entró" y "salió".
 
+### Corrección local de rutas
+
+- **S32.** «que crearServidorIngreso exija claveConexion al construirse y falle con un error claro si falta. Para pruebas o uso local, permití desactivarlo solo de forma explícita (por ejemplo claveConexion: false), documentado como inseguro en producción. Incluí dos resolvedores listos: uno que lea CF-Connecting-IP para Cloudflare y otro que lea X-Forwarded-For con una cantidad de proxies de confianza configurable (Suti va detrás de Traefik en el VPS 2).»
+- **S33.** «si el resolvedor devuelve '' o undefined en un pedido, que no caiga en el tope global. Que vaya a un único grupo "sin-clave" con el mismo cupo de 512. Prueba: el desafío 513 de ese grupo devuelve 503 sin cookie.» «Agregá otra prueba: un cliente sin clave no puede dejar sin desafío a las conexiones con clave.»
+- **S34.** «las claves de más de 256 caracteres no se descartan; se resumen con SHA-256 y se usa ese resumen como clave. Prueba de ruta que llegue a 429 con Retry-After usando una clave larga.»
+- **S35.** «los 5 minutos de vencimiento son decisión del dueño, no un retroceso. Anotalo así en docs/rutas.md y en odd/tasks/suti-ingreso.md, para que la revisión lo tome como intención.» «Mantené la prueba de 150 personas con dos recargas, ahora con el resolvedor configurado.»
+
 ## Decisiones
 
 Del dueño:
@@ -124,6 +131,7 @@ De quien implementa, con aviso en el pedido:
 - T4 — S5, S7–S9, S22–S25: rutas, desafío ligado al navegador y prueba integrada; riesgo 2; `4b7658e`, `4e1ba9e`; 11 pruebas de rutas, 2 de integración firmada y workerd local sin Google real.
 - T5 — S7–S9, S27–S29, D3, O2: ejemplo, documentación y verificación en runtimes; `62a92aa`; HTTP por loopback en modo proxy, GIS falso e instalación local desde Git probados. Verificación independiente sin bloqueantes funcionales; TLS directo, proxy TLS real y Google real pendientes.
 - T6 — Verificación independiente y entrega: revalidación local e independiente registrada. El PR único a main, sin merge ni publicación, está pendiente por revisión nativa escalada; no se intentó el push.
+- T7 — S32–S35: corrección local de rutas `c14af30`; riesgo 2; verificación independiente aprobada; worktree separado; no iniciar otra revisión ni integrar.
 
 Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por comportamiento. Estimación inicial: 1.500–2.500 líneas de implementación, pruebas y documentación; no incluye el lockfile.
 
@@ -171,3 +179,60 @@ Informativos pendientes de sesión, en orden de seguimiento:
 2. `R1-001` — crecimiento de huellas SQLite sin un límite por familia activa.
 3. `R3-002` — las pruebas SQLite entre procesos no trasladan al hijo el flag de habilitación en Node cuando hace falta.
 4. `R4-003` — una espera SQLite síncrona puede bloquear el bucle de eventos bajo contención.
+
+### L6 — Revisión por tramos: rutas
+
+La revisión `review-423c75e9c661c764` abrió una corrección de hasta 200 líneas para R1-001 (admisión de desafíos) y R3-001 (reloj de sesión). Decisión del dueño:
+
+> Aplicar el cupo y conservar el reloj de sesión, con estos números:
+>
+> - 512 desafíos pendientes por conexión, liberados al consumirse o vencer.
+> - Tope global de 16.384 en el almacén predeterminado.
+> - Vencimiento del desafío en 5 minutos en lugar de 10, así los abandonados se liberan antes.
+> - Si los relojes de ruta y de sesión se pasan distintos, conservá el de sesión explícito, no lo pises.
+>
+> Agregá una prueba con 150 personas desde la misma conexión, cada una recargando dos veces, que entren todas. Anotá R3-002, R3-003, R4-001 y R4-002 como pendientes; R3-003 y R4-001 son el mismo caso: si falla la sesión después de gastar el desafío, la página tiene que pedir uno nuevo sola, sin que la persona vuelva a tocar el botón de Google.
+>
+> Después seguí con navegador y ejemplo.
+
+Informativos pendientes de rutas (no incluidos en la corrección):
+
+- `R3-002` — claves del resolvedor de conexión de más de 256 caracteres se descartan sin aviso en el limitador de comprobantes.
+- `R3-003` y `R4-001` — si falla la sesión después de consumir el desafío, la página debe pedir un desafío nuevo automáticamente, sin que la persona vuelva a tocar el botón de Google.
+- `R4-002` — revisar la admisión del host y los efectos de abandonos masivos en el almacén compartido.
+
+Corrección `ac56a5e` en el worktree de rutas (120 líneas de diff de las 195 declaradas). RED: cuatro fallos esperados; la prueba de 450 desafíos pendientes y 150 ingresos ya pasaba en la base. GREEN: 30/30 en Node 24 y `workerd test test/worker/config.capnp` local aprobado. El primer intento de ejecutar `npm run test:worker` falló porque ese worktree no contiene el script; se usó directamente el comando de Workerd.
+
+Gentle AI escaló `review-423c75e9c661c764`: `targeted_validator_rejected` para R1-001 y R3-001, transición terminal `native_stop_required`, sin continuación ofrecida. No se integró la corrección a la rama de entrega. Antes de revisar navegador, hay que alinear su vigencia local y la documentación con los cinco minutos de rutas, si se incorpora la corrección.
+
+Verificación independiente en Node 24.22.1: base 1/6, candidato 5/6 (ambas ejecuciones con salida 1). Queda un bloqueante distinto del resultado nativo: `src/nonce.ts` trata la clave explícita `''` como `undefined`. El pedido 513 para esa misma clave devuelve 200 en vez de 503 sin cookie. Los demás casos confirmaron el cupo con clave no vacía, vencimiento exacto, tope global, relojes separados y 150/150 ingresos con dos recargas por persona. No se cambió el candidato escalado.
+
+### L7 — Corrección local posterior al cierre no disponible
+
+> Autorizo cerrar review-423c75e9c661c764 con operator_disposition (actor GuidoSV7), motivo: reemplazada por una corrección nueva. Después abrí una revisión nueva sobre el commit corregido.
+>
+> Correcciones:
+>
+> 1. R1-001 sin clave de conexión: que crearServidorIngreso exija claveConexion al construirse y falle con un error claro si falta. Para pruebas o uso local, permití desactivarlo solo de forma explícita (por ejemplo claveConexion: false), documentado como inseguro en producción. Incluí dos resolvedores listos: uno que lea CF-Connecting-IP para Cloudflare y otro que lea X-Forwarded-For con una cantidad de proxies de confianza configurable (Suti va detrás de Traefik en el VPS 2).
+>
+> 2. Clave vacía: si el resolvedor devuelve '' o undefined en un pedido, que no caiga en el tope global. Que vaya a un único grupo "sin-clave" con el mismo cupo de 512. Prueba: el desafío 513 de ese grupo devuelve 503 sin cookie.
+>
+> 3. R3-002: las claves de más de 256 caracteres no se descartan; se resumen con SHA-256 y se usa ese resumen como clave. Prueba de ruta que llegue a 429 con Retry-After usando una clave larga.
+>
+> 4. TV-001: los 5 minutos de vencimiento son decisión del dueño, no un retroceso. Anotalo así en docs/rutas.md y en odd/tasks/suti-ingreso.md, para que la revisión lo tome como intención.
+>
+> Mantené la prueba de 150 personas con dos recargas, ahora con el resolvedor configurado. Agregá otra prueba: un cliente sin clave no puede dejar sin desafío a las conexiones con clave.
+>
+> Cuando la revisión nueva apruebe, alineá navegador a los 5 minutos y seguí con navegador y ejemplo. Sin push ni PR todavía.
+
+Los cinco minutos son una decisión explícita del dueño, no un retroceso. El proveedor rechazó el cierre solicitado (`native-abandon-ineligible`, sin mutación); el inventario completo y válido no ofreció salidas. Después de conocer el rechazo, el dueño eligió «Preparar y probar un commit local separado», sin sustituir la revisión anterior, iniciar una nueva, integrar, hacer push o abrir PR.
+
+Commit local `c14af30` en `feat/suti-correccion-local-rutas`; el árbol de Git coincide con el índice verificado. El verificador independiente confirmó S32–S35, incluidos el rechazo de NBSP, la importación documentada y el aislamiento del grupo sin clave. Node 24: 39/39; Node 20: 34 pasaron y cinco se omitieron por falta de `node:sqlite`; Workerd: 1/1. No se probaron proxies desplegados. La evaluación nativa declaró riesgo alto y en ese momento no se inició revisión por disposición expresa del dueño.
+
+### L8 — Aprobaciones de rutas y ejemplo; corrección de navegador
+
+> Hagamos todo lo que falte, trabaja en worktress paralelos
+
+Gentle AI ofreció una revisión nueva para el tramo corregido, distinta de la autoridad escalada anterior. `review-15cfbd7657ad4219` aprobó rutas sobre `c14af30` y confirmó el consumo de la autoridad. Los archivos de rutas coinciden con el candidato aprobado y se incorporaron en `72eca70`; la suite integrada dio 109/109 en Node 24, 104 pasaron y cinco se omitieron por `node:sqlite` en Node 20, y Workerd pasó. `review-67a15b6483b1ab49` aprobó el ejemplo (`62a92aa`); 15/15 pruebas específicas en su worktree y sus archivos coinciden con la rama integrada. Google, TLS desplegado y dispositivos reales no se probaron.
+
+Navegador: `06faa8e` alinea el desafío local de ventana a cinco minutos. Un primer fixture agotó el plazo porque no tenía respuesta prevista para el envío indebido. Con el fixture determinista se observó RED a 300.000 ms y luego GREEN 63/63. El verificador independiente confirmó el cambio por inspección pero su preparador rechazó el worktree; no ejecutó pruebas independientes. `review-73014860193ef7a2` abrió un único plan de hasta 200 líneas de diff para R1-001, R3-001, R3-002, R4-001, R4-002 y R4-003. No se presentó el plan ni se integró `06faa8e`. El dueño eligió conservar la sesión nueva y avisar si no se puede confirmar el cierre de la anterior. Si se necesita un cambio de servidor, se separa sin consumir el plan actual de navegador.
