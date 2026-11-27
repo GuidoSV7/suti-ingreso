@@ -4,7 +4,10 @@ const LIMITE_JWKS = 64 * 1024;
 const LIMITE_LLAVES = 32;
 const PLAZO_DESCARGA = 3_000;
 const PAUSA_CAIDA = 5_000;
-const PAUSA_KID_NUEVO = 30_000;
+const PAUSA_KID_AUSENTE = 30_000;
+const LIMITE_KIDS_AUSENTES = 256;
+const VENTANA_REFRESCOS = 5_000;
+const REFRESCOS_POR_VENTANA = 4;
 const RESPALDO = 6 * 60 * 60 * 1000;
 const ALGORITMO_RSA = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
 const codificador = new TextEncoder();
@@ -155,7 +158,27 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
   let guardada: Coleccion | undefined;
   let activa: Descarga | undefined;
   let reintentarDesde: number | undefined;
-  let forzarDesde = -Infinity;
+  let consultada = false;
+  let ventanaHasta = -Infinity;
+  let refrescos = 0;
+  const ausentes = new Map<string, number>();
+
+  function permitirRefresco(instante: number) {
+    if (instante >= ventanaHasta) {
+      ventanaHasta = instante + VENTANA_REFRESCOS;
+      refrescos = 0;
+    }
+    if (refrescos >= REFRESCOS_POR_VENTANA) return false;
+    refrescos++;
+    return true;
+  }
+
+  function recordarAusente(kid: string, coleccion: Coleccion) {
+    const instante = ahora();
+    const hasta = instante + PAUSA_KID_AUSENTE;
+    if (ausentes.size >= LIMITE_KIDS_AUSENTES) ausentes.delete(ausentes.keys().next().value!);
+    ausentes.set(kid, coleccion.guardar && coleccion.vence > instante ? Math.min(hasta, coleccion.vence) : hasta);
+  }
 
   function fallar(descarga: Descarga) {
     if (activa !== descarga) return;
@@ -163,7 +186,7 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
     reintentarDesde = ahora() + PAUSA_CAIDA;
   }
 
-  async function actualizar(desconocida: boolean) {
+  async function actualizar() {
     if (activa) {
       const descarga = activa;
       // En Workers, el pedido dueño de fetch puede terminar antes que sus acompañantes.
@@ -183,7 +206,7 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
         activa = undefined;
         reintentarDesde = undefined;
         guardada = nueva.guardar ? nueva : undefined;
-        if (desconocida) forzarDesde = ahora() + PAUSA_KID_NUEVO;
+        consultada = true;
         return nueva;
       }),
     };
@@ -195,16 +218,22 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
     const instante = ahora();
     const conocida = guardada?.llaves.get(kid);
     if (conocida && guardada && instante < guardada.vence) return conocida;
+    if (!activa && !conocida && instante < (ausentes.get(kid) ?? -Infinity)) {
+      return rechazar('llave-desconocida');
+    }
     if (activa || reintentarDesde === undefined || instante >= reintentarDesde) {
-      const desconocida = guardada !== undefined && !conocida;
-      if (!activa && desconocida && reintentarDesde === undefined && instante < forzarDesde) {
-        return rechazar('llave-desconocida');
+      if (!activa && !conocida && consultada && !permitirRefresco(instante)) {
+        // Todavía no se confirmó que la llave no exista. No contar este intento como inválido.
+        return rechazar('google-no-disponible');
       }
-      const nueva = await actualizar(desconocida);
+      const nueva = await actualizar();
       if (nueva) {
         const llave = nueva.llaves.get(kid);
-        if (llave) return llave;
-        if (nueva === guardada && !desconocida) forzarDesde = ahora() + PAUSA_KID_NUEVO;
+        if (llave) {
+          ausentes.delete(kid);
+          return llave;
+        }
+        recordarAusente(kid, nueva);
         return rechazar('llave-desconocida');
       }
     }

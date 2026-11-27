@@ -180,12 +180,13 @@ test('refresca ante rotación y frena las llaves desconocidas sin frenar comprob
   e.nonces.add('nonce-prueba');
   assert.deepEqual(await e.validar(rotado), correcto);
   e.nonces.add('nonce-prueba');
-  for (const falso of [token, ...falsos]) {
+  for (const falso of [token, ...falsos.slice(0, 2), token, ...falsos.slice(0, 2)]) {
     assert.deepEqual(await e.validar(falso), rechazo('llave-desconocida'));
   }
+  assert.deepEqual(await e.validar(falsos[2]), rechazo('google-no-disponible'));
   assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
   assert.deepEqual(await e.validar(rotado), correcto);
-  assert.equal(e.pedidos, 2);
+  assert.equal(e.pedidos, 5);
   assert.deepEqual(e.consumos, Array(3).fill('nonce-prueba'));
   e.adelantar(30_000);
   let liberar;
@@ -195,9 +196,36 @@ test('refresca ante rotación y frena las llaves desconocidas sin frenar comprob
   assert.deepEqual(await e.validar(rotado), correcto);
   liberar(google.respuestaLlaves({ kids: ['rotada'] }));
   assert.deepEqual(await pendiente, rechazo('llave-desconocida'));
-  assert.equal(e.pedidos, 3);
+  assert.equal(e.pedidos, 6);
   assert.deepEqual(e.consumos, Array(4).fill('nonce-prueba'));
   assert.equal(e.nonces.size, 0);
+});
+
+for (const demora of [0, 1_000]) {
+  test(`un kid inexistente no impide verificar una llave recién publicada (${demora} ms)`, async () => {
+    const e = entorno();
+    e.responderCon(() => google.respuestaLlaves({ cacheControl: 'max-age=1' }));
+    assert.deepEqual(await e.validar(await google.comprobante()), correcto);
+    const falso = await google.comprobante({ cabecera: { kid: 'ausente' } });
+    assert.deepEqual(await e.validar(falso), rechazo('llave-desconocida'));
+    assert.equal(e.pedidos, 2);
+    e.adelantar(demora);
+    e.responderCon(() => google.respuestaLlaves({ kids: ['rotada'] }));
+    const rotado = await google.comprobante({ cabecera: { kid: 'rotada' }, firmarCon: 'rotada' });
+    e.nonces.add('nonce-prueba');
+    assert.deepEqual(await e.validar(rotado), correcto);
+    assert.equal(e.pedidos, 3);
+    assert.equal(e.nonces.size, 0);
+  });
+}
+
+test('frena la repetición del mismo kid ausente sin guardar llaves no-store', async () => {
+  const e = entorno();
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
+  const falso = await google.comprobante({ cabecera: { kid: 'ausente' } });
+  for (let i = 0; i < 3; i++) assert.deepEqual(await e.validar(falso), rechazo('llave-desconocida'));
+  assert.equal(e.pedidos, 1);
+  assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
 });
 
 test('en una caída conserva las llaves vencidas por hasta seis horas, no indefinidamente', async () => {
