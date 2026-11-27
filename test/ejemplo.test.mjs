@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { crearGoogleFalso } from './falso-google.mjs';
+
+const origen = 'https://ingreso.example';
+const clienteGoogle = 'cliente-prueba.apps.googleusercontent.com';
+const reloj = Date.now();
+const ahora = () => reloj;
+const nombreRenovacion = '__Host-suti-renovacion';
+const cabecerasJson = { Origin: origen, 'X-Suti-Ingreso': '1', 'Content-Type': 'application/json' };
+
+async function levantar(t, opciones = {}) {
+  const { crearServidorEjemplo } = await import('../ejemplo/servidor.mjs');
+  const { servidor, escuchar } = await crearServidorEjemplo({
+    origen, clienteGoogle, proxy: true, ahora, fetchGoogle: t.mock.fn(() => assert.fail('Google no debe recibir un pedido real')),
+    ...opciones,
+  });
+  const direccion = await escuchar(0);
+  t.after(() => new Promise((resolver) => servidor.close(resolver)));
+  assert.equal(direccion.address, '127.0.0.1');
+  const raiz = `http://127.0.0.1:${direccion.port}`;
+  return (ruta, opciones) => fetch(raiz + ruta, { redirect: 'manual', ...opciones });
+}
+
+function cookie(respuesta, nombre) {
+  const valor = respuesta.headers.getSetCookie().find((linea) => linea.startsWith(`${nombre}=`));
+  assert.ok(valor, `Falta la cookie ${nombre}`);
+  return valor.split(';')[0];
+}
+
+function post(pedir, ruta, cuerpo, cookies, extras) {
+  return pedir(`/ingreso/${ruta}`, {
+    method: 'POST', body: JSON.stringify(cuerpo),
+    headers: { ...cabecerasJson, ...(cookies && { Cookie: cookies }), ...extras },
+  });
+}
+
+test('el arranque exige cliente, origen HTTPS público y un modo explícito de transporte', () => {
+  const base = { GOOGLE_CLIENT_ID: clienteGoogle, SUTI_ORIGEN: origen };
+  const casos = [
+    [{ ...base, GOOGLE_CLIENT_ID: 'dato-que-no-se-debe-reflejar' }, 'Configurá GOOGLE_CLIENT_ID con el ID del cliente web de Google.'],
+    [{ ...base, SUTI_ORIGEN: undefined }, 'Configurá SUTI_ORIGEN con el origen HTTPS público, sin barra final.'],
+    [{ ...base, SUTI_ORIGEN: 'http://ingreso.example' }, 'Configurá SUTI_ORIGEN con el origen HTTPS público, sin barra final.'],
+    [{ ...base, SUTI_ORIGEN: 'https://localhost:8443' }, 'Configurá SUTI_ORIGEN con el origen HTTPS público, sin barra final.'],
+    [{ ...base, SUTI_ORIGEN: `${origen}/` }, 'Configurá SUTI_ORIGEN con el origen HTTPS público, sin barra final.'],
+    [base, 'Configurá SUTI_TLS_CERT y SUTI_TLS_KEY, o SUTI_DETRAS_DE_PROXY=1, no ambos.'],
+    [{ ...base, SUTI_DETRAS_DE_PROXY: '1', SUTI_TLS_KEY: 'ruta-que-no-se-debe-leer' }, 'Configurá SUTI_TLS_CERT y SUTI_TLS_KEY, o SUTI_DETRAS_DE_PROXY=1, no ambos.'],
+  ];
+  for (const [env, mensaje] of casos) {
+    const resultado = spawnSync(process.execPath, ['ejemplo/servidor.mjs'], {
+      cwd: new URL('..', import.meta.url), env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)),
+      encoding: 'utf8', timeout: 5_000,
+    });
+    assert.ifError(resultado.error);
+    assert.equal(resultado.status, 1);
+    assert.equal(resultado.stdout, '');
+    assert.equal(resultado.stderr, `${mensaje}\n`);
+  }
+});
+
+test('sirve la página, los módulos y solo configuración pública; el origen no depende de cabeceras de proxy', async (t) => {
+  const pedir = await levantar(t, { modo: 'redireccion' });
+  const pagina = await pedir('/');
+  assert.equal(pagina.status, 200);
+  assert.equal(pagina.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  assert.equal(pagina.headers.get('Cache-Control'), 'no-store');
+  assert.equal(pagina.headers.get('Cross-Origin-Opener-Policy'), 'same-origin-allow-popups');
+  const html = await pagina.text();
+  assert.match(html, /<script type="module" src="\/pagina\.mjs"><\/script>/);
+  assert.doesNotMatch(html, /accounts\.google\.com|GOOGLE_CLIENT_ID|credential/);
+  for (const recurso of ['/pagina.mjs', '/dist/navegador.js']) {
+    const respuesta = await pedir(recurso);
+    assert.equal(respuesta.status, 200);
+    assert.equal(respuesta.headers.get('Content-Type'), 'text/javascript; charset=utf-8');
+    assert.ok((await respuesta.text()).length > 0);
+  }
+  assert.deepEqual(await (await pedir('/configuracion.json')).json(), { clienteGoogle, modo: 'redireccion' });
+  const ajeno = await post(pedir, 'nonce', { modo: 'ventana' }, undefined, {
+    Origin: 'https://otro.example', Host: 'otro.example', 'X-Forwarded-Host': 'otro.example',
+    'X-Forwarded-Proto': 'https', Forwarded: 'host=otro.example;proto=https',
+  });
+  assert.equal(ajeno.status, 403);
+  assert.equal(ajeno.headers.get('Access-Control-Allow-Origin'), null);
+  assert.deepEqual(ajeno.headers.getSetCookie(), []);
+  assert.deepEqual(await ajeno.json(), { motivo: 'origen-no-permitido' });
+});
+
+test('la vuelta GIS comprueba CSRF y recupera la misma identidad que la ventana, sin credenciales en la URL', async (t) => {
+  const google = await crearGoogleFalso({ cliente: clienteGoogle, ahora });
+  const fetchGoogle = t.mock.fn(google.fetch);
+  const pedir = await levantar(t, { fetchGoogle });
+
+  async function desafio(modo, sameSite) {
+    const respuesta = await post(pedir, 'nonce', { modo });
+    assert.equal(respuesta.status, 200);
+    assert.equal(respuesta.headers.get('Access-Control-Allow-Origin'), origen);
+    const { nonce } = await respuesta.json();
+    const nombre = `__Host-suti-nonce-${nonce}`;
+    assert.match(respuesta.headers.getSetCookie()[0], new RegExp(`; HttpOnly; Secure; SameSite=${sameSite}$`));
+    return { nombre, vinculo: cookie(respuesta, nombre), credential: await google.comprobante({ cuerpo: { nonce } }) };
+  }
+  const redireccion = await desafio('redireccion', 'None');
+  const formulario = (csrfCookie) => pedir('/ingreso/redireccion', {
+    method: 'POST', body: new URLSearchParams({ credential: redireccion.credential, g_csrf_token: 'formulario-prueba' }),
+    headers: { Cookie: `${redireccion.vinculo}; g_csrf_token=${csrfCookie}` },
+  });
+  const rechazada = await formulario('no-coincide');
+  assert.equal(rechazada.status, 403);
+  assert.equal(rechazada.headers.get('Location'), null);
+  assert.deepEqual(rechazada.headers.getSetCookie(), []);
+  assert.deepEqual(await rechazada.json(), { motivo: 'csrf-invalido' });
+  assert.equal(fetchGoogle.mock.callCount(), 0);
+  const vuelta = await formulario('formulario-prueba');
+  assert.equal(vuelta.status, 303);
+  assert.equal(vuelta.headers.get('Location'), '/');
+  assert.equal(await vuelta.text(), '');
+  assert.equal(vuelta.headers.getSetCookie().length, 2);
+  assert.match(vuelta.headers.getSetCookie()[0], /; HttpOnly; Secure; SameSite=Strict$/);
+  assert.ok(vuelta.headers.getSetCookie()[1].startsWith(`${redireccion.nombre}=; Path=/; Max-Age=0;`));
+
+  const renovado = await post(pedir, 'renovar', {}, cookie(vuelta, nombreRenovacion));
+  assert.equal(renovado.status, 200);
+  const paseRedireccion = await renovado.json();
+  assert.deepEqual(Object.keys(paseRedireccion).sort(), ['pase', 'vence']);
+  assert.notEqual(cookie(renovado, nombreRenovacion), cookie(vuelta, nombreRenovacion));
+
+  const ventana = await desafio('ventana', 'Strict');
+  const entrada = await post(pedir, 'ventana', { credential: ventana.credential }, ventana.vinculo);
+  assert.equal(entrada.status, 200);
+  assert.equal(entrada.headers.get('Location'), null);
+  assert.equal(entrada.headers.getSetCookie().length, 2);
+  assert.ok(entrada.headers.getSetCookie()[1].startsWith(`${ventana.nombre}=; Path=/; Max-Age=0;`));
+  const paseVentana = await entrada.json();
+  assert.deepEqual(Object.keys(paseVentana).sort(), ['pase', 'vence']);
+  assert.equal(fetchGoogle.mock.callCount(), 1);
+
+  async function quienSoy({ pase, vence }) {
+    const respuesta = await pedir('/ingreso/quien-soy', { headers: { Authorization: `Bearer ${pase}` } });
+    assert.equal(respuesta.status, 200);
+    const datos = await respuesta.json();
+    assert.deepEqual(datos, { usuario: datos.usuario, vence, via: 'google', extra: {} });
+    assert.match(datos.usuario, /^[\w-]{22}$/);
+    return datos.usuario;
+  }
+  assert.equal(await quienSoy(paseRedireccion), await quienSoy(paseVentana));
+  const jwks = await pedir('/.well-known/jwks.json');
+  assert.equal(jwks.status, 200);
+  const { keys } = await jwks.json();
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].crv, 'Ed25519');
+  assert.ok(!Object.hasOwn(keys[0], 'd'));
+
+  const cerrada = await post(pedir, 'cerrar', {}, cookie(renovado, nombreRenovacion));
+  assert.equal(cerrada.status, 204);
+  assert.equal(await cerrada.text(), '');
+  assert.deepEqual(cerrada.headers.getSetCookie(), [
+    `${nombreRenovacion}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
+  ]);
+  const invalida = await post(pedir, 'renovar', {}, cookie(renovado, nombreRenovacion));
+  assert.equal(invalida.status, 401);
+  assert.deepEqual(invalida.headers.getSetCookie(), []);
+  assert.deepEqual(await invalida.json(), { motivo: 'sesion-invalida' });
+});
+
+function simularPagina(t, agente, modo, paseGuardado = false) {
+  const peticiones = [];
+  const guiones = [];
+  const botones = [];
+  let gis;
+  const google = { accounts: { id: {
+    initialize(opciones) { gis = opciones; },
+    renderButton(contenedor, opciones) { botones.push({ contenedor, opciones }); },
+  } } };
+  const ids = ['estado', 'mostrar-google', 'boton-google', 'consultar', 'cerrar', 'resultado'];
+  const elementos = Object.fromEntries(ids.map((id) => [id, {
+    textContent: '', hidden: false, disabled: false,
+    replaceChildren() { this.textContent = ''; },
+    addEventListener(evento, fn) { assert.equal(evento, 'click'); this.click = fn; },
+  }]));
+  const documento = {
+    getElementById: (id) => elementos[id],
+    createElement: (nombre) => { assert.equal(nombre, 'script'); return {}; },
+    head: { append(guion) { guiones.push(guion); globalThis.window.google = google; guion.onload(); } },
+  };
+  const vence = Math.floor(Date.now() / 1000) + 900;
+  const pase = 'pase-falso';
+  async function pedir(url, opciones) {
+    peticiones.push({ url, opciones });
+    switch (url) {
+      case '/configuracion.json': return Response.json({ clienteGoogle, ...(modo && { modo }) });
+      case `${origen}/ingreso/renovar`:
+        return paseGuardado ? Response.json({ pase, vence }) : Response.json({ motivo: 'sesion-invalida' }, { status: 401 });
+      case `${origen}/ingreso/nonce`: return Response.json({ nonce: 'nonce-falso' });
+      case `${origen}/ingreso/ventana`: return Response.json({ pase, vence });
+      case '/ingreso/quien-soy': return Response.json({ usuario: 'persona-suti', vence, via: 'google' });
+      case `${origen}/ingreso/cerrar`: return new Response(null, { status: 204 });
+      default: assert.fail(`Ruta inesperada ${url}`);
+    }
+  }
+  for (const [clave, valor] of Object.entries({ document: documento, window: { location: { href: `${origen}/` } },
+    navigator: { userAgent: agente }, fetch: pedir })) {
+    const previo = Object.getOwnPropertyDescriptor(globalThis, clave);
+    Object.defineProperty(globalThis, clave, { configurable: true, value: valor });
+    t.after(() => {
+      if (previo) Object.defineProperty(globalThis, clave, previo);
+      else Reflect.deleteProperty(globalThis, clave);
+    });
+  }
+  return { elementos, peticiones, guiones, botones, gis: () => gis };
+}
+
+test('la página monta el botón GIS oficial a pedido y manda el comprobante de ventana como JSON', async (t) => {
+  const { montarPagina } = await import('../ejemplo/pagina.mjs');
+  const { elementos, peticiones, guiones, botones, gis } = simularPagina(t, 'Chrome');
+  const ingreso = await montarPagina();
+  t.after(() => ingreso.disponer());
+  assert.equal(elementos.estado.textContent, 'Sin sesión.');
+  assert.deepEqual(guiones, []);
+  await elementos['mostrar-google'].click();
+  assert.deepEqual(guiones.map(({ src }) => src), ['https://accounts.google.com/gsi/client']);
+  assert.deepEqual(botones, [{ contenedor: elementos['boton-google'], opciones: { type: 'standard' } }]);
+  assert.deepEqual(JSON.parse(peticiones.at(-1).opciones.body), { modo: 'ventana' });
+  assert.equal(gis().ux_mode, 'popup');
+  assert.equal(gis().client_id, clienteGoogle);
+  assert.equal(gis().nonce, 'nonce-falso');
+  assert.equal(gis().auto_select, false);
+  assert.ok(!Object.hasOwn(gis(), 'login_uri'));
+  await gis().callback({ credential: 'comprobante-falso' });
+  assert.equal(peticiones.at(-1).url, `${origen}/ingreso/ventana`);
+  assert.equal(peticiones.at(-1).opciones.body, '{"credential":"comprobante-falso"}');
+  assert.equal(elementos.estado.textContent, 'Sesión abierta.');
+  await elementos.consultar.click();
+  assert.equal(peticiones.at(-1).url, '/ingreso/quien-soy');
+  assert.equal(peticiones.at(-1).opciones.headers.Authorization, 'Bearer pase-falso');
+  assert.equal(elementos.resultado.textContent, 'Usuario: persona-suti');
+  await elementos.cerrar.click();
+  assert.equal(elementos.estado.textContent, 'Sin sesión.');
+  assert.equal(elementos.resultado.textContent, '');
+});
+
+test('iPhone y modo forzado configuran exactamente la redirección GIS; una vuelta recupera el pase sin volver a cargar GIS', async (t) => {
+  const { montarPagina } = await import('../ejemplo/pagina.mjs');
+  for (const [agente, forzado, esperado] of [
+    ['Mobile Safari iPhone', undefined, 'redireccion'], ['Chrome', 'redireccion', 'redireccion'],
+    ['Mobile Safari iPhone', 'ventana', 'ventana'],
+  ]) {
+    await t.test(`${agente} / ${forzado ?? 'automático'}`, async (sub) => {
+      const { elementos, peticiones, gis } = simularPagina(sub, agente, forzado);
+      const ingreso = await montarPagina();
+      sub.after(() => ingreso.disponer());
+      await elementos['mostrar-google'].click();
+      assert.deepEqual(JSON.parse(peticiones.at(-1).opciones.body), { modo: esperado });
+      if (esperado === 'redireccion') {
+        assert.deepEqual(gis(), { client_id: clienteGoogle, nonce: 'nonce-falso', auto_select: false,
+          ux_mode: 'redirect', login_uri: `${origen}/ingreso/redireccion` });
+      } else assert.equal(gis().ux_mode, 'popup');
+    });
+  }
+  await t.test('vuelta a /', async (sub) => {
+    const { elementos, peticiones, guiones } = simularPagina(sub, 'Mobile Safari iPhone', undefined, true);
+    const ingreso = await montarPagina();
+    sub.after(() => ingreso.disponer());
+    assert.deepEqual(peticiones.map(({ url }) => url), ['/configuracion.json', `${origen}/ingreso/renovar`]);
+    assert.deepEqual(guiones, []);
+    assert.equal(elementos.estado.textContent, 'Sesión abierta.');
+    assert.equal(elementos['mostrar-google'].hidden, true);
+  });
+});
+
+test('el navegador embebido muestra el aviso sin cargar Google ni pedir un nonce', async (t) => {
+  const { montarPagina } = await import('../ejemplo/pagina.mjs');
+  for (const agente of ['Instagram', 'FBAN', 'TikTok']) {
+    await t.test(agente, async (sub) => {
+      const { elementos, peticiones, guiones } = simularPagina(sub, agente);
+      const ingreso = await montarPagina();
+      sub.after(() => ingreso.disponer());
+      await elementos['mostrar-google'].click();
+      assert.equal(elementos['boton-google'].textContent, 'Abrí el enlace en el navegador del teléfono.');
+      assert.deepEqual(guiones, []);
+      assert.deepEqual(peticiones.map(({ url }) => url), ['/configuracion.json', `${origen}/ingreso/renovar`]);
+      assert.equal(elementos.estado.textContent, 'Sin sesión.');
+    });
+  }
+});

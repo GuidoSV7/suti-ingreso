@@ -5,10 +5,19 @@
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },
+  "repository": { "type": "git", "url": "git+https://github.com/GuidoSV7/suti-ingreso.git" },
+  "publishConfig": { "registry": "https://registro-187-127-19-244.sslip.io" },
   "files": ["dist"],
+  "exports": {
+    ".": { "types": "./dist/servidor.d.ts", "import": "./dist/servidor.js" },
+    "./servidor": { "types": "./dist/servidor.d.ts", "import": "./dist/servidor.js" },
+    "./navegador": { "types": "./dist/navegador.d.ts", "import": "./dist/navegador.js" }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
+    "test:worker": "npm run build && workerd test test/worker/config.capnp",
+    "ejemplo": "npm run build && node ejemplo/servidor.mjs",
     "prepare": "npm run build"
   },
   "devDependencies": { "typescript": "5.9.3" }
