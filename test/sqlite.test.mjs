@@ -91,7 +91,7 @@ test('R3-001: con lecturas BigInt se respeta la gracia y renovar tras cerrar dev
   assert.deepEqual(await sesiones.renovar(otra.secreto), nueva);
 });
 
-test('SQLite confirma atómicamente solo la familia conocida, del usuario y dentro de ambos plazos', async (t) => {
+test('SQLite confirma desde dos conexiones solo la familia conocida, del usuario y dentro de ambos plazos', async (t) => {
   const sqlite = await preparar(t);
   if (!sqlite) return;
   const { almacen } = sqlite.abrir({ bigint: true });
