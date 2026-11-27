@@ -159,4 +159,15 @@ Trabaja en Worktrees paralelos
 
 «El dueño acepta el cambio. El escenario de R4-001 no se reproduce con max-age=60; prueba en test/google.test.mjs».
 
-Pasaron las dos pruebas enfocadas en Node 24 y Node 20; en Node 24 también pasó la suite completa (94/94). El proveedor no acepta texto libre como motivo de `abandon`: ofrece `operator_disposition` o `retired_schema`. No se abandonó ni se aprobó la revisión.
+Pasaron las dos pruebas enfocadas en Node 24 y Node 20; en Node 24 también pasó la suite completa (94/94). El proveedor no acepta texto libre como motivo de `abandon`: ofrece `operator_disposition` o `retired_schema`. El dueño autorizó `operator_disposition`, pero el proveedor devolvió `native-abandon-ineligible`; el inventario estaba completo y válido, sin salida ofrecida. No se abandonó ni se aprobó la revisión.
+
+### L5 — Revisión por tramos: sesión
+
+El dueño autorizó normalizar los enteros de SQLite al leer y tolerar 30 segundos de emisión futura sin extender `exp`. Pasaron las 13 pruebas de sesión, incluidas las regresiones de revocación y gracia con lecturas BigInt y de relojes separados. Gentle AI aprobó `review-9651be115e9da8af` y confirmó el consumo de su autoridad en el worktree de sesión. La corrección `0e0483c` se incorporó en la rama de entrega como `757caf1`.
+
+Informativos pendientes de sesión, en orden de seguimiento:
+
+1. **`R4-002` — primero para después.** La renovación se guarda antes de firmar el pase nuevo; un fallo entre los dos pasos puede perder la respuesta.
+2. `R1-001` — crecimiento de huellas SQLite sin un límite por familia activa.
+3. `R3-002` — las pruebas SQLite entre procesos no trasladan al hijo el flag de habilitación en Node cuando hace falta.
+4. `R4-003` — una espera SQLite síncrona puede bloquear el bucle de eventos bajo contención.
