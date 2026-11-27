@@ -157,16 +157,19 @@ test('calcula la vigencia de Cache-Control descontando Age', async () => {
   assert.equal(e.pedidos, 2);
 });
 
-test('no conserva una colección marcada como no-store', async () => {
+test('trata no-store como max-age=60 con Age y vence en el límite', async () => {
   const e = entorno();
-  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'public, max-age=60, no-store' }));
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'public, max-age=600, no-store', edad: 10 }));
   const token = await google.comprobante();
   assert.deepEqual(await e.validar(token), correcto);
   e.nonces.add('nonce-prueba');
-  e.responderCon(() => Response.error());
-  assert.deepEqual(await e.validar(token), rechazo('google-no-disponible'));
+  e.adelantar(49_999);
+  assert.deepEqual(await e.validar(token), correcto);
+  assert.equal(e.pedidos, 1);
+  e.nonces.add('nonce-prueba');
+  e.adelantar(1);
+  assert.deepEqual(await e.validar(token), correcto);
   assert.equal(e.pedidos, 2);
-  assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
 });
 
 test('refresca ante rotación y frena las llaves desconocidas sin frenar comprobantes buenos', async () => {
@@ -219,12 +222,13 @@ for (const demora of [0, 1_000]) {
   });
 }
 
-test('REG-001: no-store vuelve a consultar el mismo kid y admite la llave recién publicada', async () => {
+test('no-store: un kid distinto y recién publicado fuerza un refresco', async () => {
   const e = entorno();
   let kids = ['principal'];
   e.responderCon(() => google.respuestaLlaves({ kids, cacheControl: 'no-store' }));
   const token = await google.comprobante({ cabecera: { kid: 'rotada' }, firmarCon: 'rotada' });
-  assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
+  const ausente = await google.comprobante({ cabecera: { kid: 'ausente' } });
+  assert.deepEqual(await e.validar(ausente), rechazo('llave-desconocida'));
   assert.equal(e.pedidos, 1);
   assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
   kids = ['rotada'];
@@ -235,7 +239,7 @@ test('REG-001: no-store vuelve a consultar el mismo kid y admite la llave recié
 
 test('REG-002: encontrar la llave no gasta el cupo de ausencias', async () => {
   const e = entorno();
-  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-cache' }));
   const token = await google.comprobante();
   for (let i = 0; i < 6; i++) {
     e.nonces.add('nonce-prueba');
@@ -247,21 +251,22 @@ test('REG-002: encontrar la llave no gasta el cupo de ausencias', async () => {
   assert.deepEqual(e.consumos, Array(6).fill('nonce-prueba'));
 });
 
-test('R3-002: varias ausencias no-store vuelven a consultar hasta agotar el cupo', async () => {
+test('no-store: A, A, B, C no impiden entrar y la descarga inicial no cuenta', async () => {
   const e = entorno();
   e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-store' }));
-  const [a, b, c] = await Promise.all(['ausente-a', 'ausente-b', 'ausente-c'].map((kid) =>
+  const [a, b, c, d, f, g] = await Promise.all(['a', 'b', 'c', 'd', 'f', 'g'].map((kid) =>
     google.comprobante({ cabecera: { kid } })));
-  for (const [i, token] of [a, a, b, c].entries()) {
+  for (const [token, pedidos] of [[a, 1], [a, 1], [b, 2], [c, 3], [d, 4], [f, 5]]) {
     assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
-    assert.equal(e.pedidos, i + 1);
+    assert.equal(e.pedidos, pedidos);
   }
-  assert.deepEqual(await e.validar(c), rechazo('google-no-disponible'));
-  assert.equal(e.pedidos, 4);
-  e.adelantar(5_000);
-  assert.deepEqual(await e.validar(c), rechazo('llave-desconocida'));
+  assert.deepEqual(await e.validar(g), rechazo('google-no-disponible'));
+  assert.deepEqual(await e.validar(await google.comprobante()), correcto);
   assert.equal(e.pedidos, 5);
-  assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
+  e.adelantar(5_000);
+  assert.deepEqual(await e.validar(g), rechazo('llave-desconocida'));
+  assert.equal(e.pedidos, 6);
+  assert.deepEqual(e.consumos, ['nonce-prueba']);
 });
 
 test('R4-002: acota la espera del almacén de nonces a tres segundos y no admite una respuesta tardía', async (t) => {

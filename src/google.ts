@@ -16,7 +16,7 @@ const decodificador = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 type ConsumirNonce = (nonce: string) => boolean | Promise<boolean>;
 type Objeto = Record<string, unknown>;
-type Coleccion = { llaves: Map<string, CryptoKey>; vence: number; guardar: boolean };
+type Coleccion = { llaves: Map<string, CryptoKey>; vence: number };
 type Descarga = { promesa: Promise<Coleccion | undefined> };
 
 export type MotivoGoogle =
@@ -95,18 +95,19 @@ function segundos(directiva: string | null) {
 
 function vigencia(cabeceras: Headers, recibido: number) {
   let maxAge: number | undefined;
-  let guardar = true;
+  let noStore = false;
   let revalidar = false;
   for (const directiva of (cabeceras.get('Cache-Control') ?? '').split(',')) {
     const [nombre, ...valor] = directiva.split('=');
     switch (nombre.trim().toLowerCase()) {
       case 'max-age': maxAge = maxAge === undefined ? segundos(valor.join('=')) ?? 0 : 0; break;
       case 'no-cache': revalidar = true; break;
-      case 'no-store': guardar = false; break;
+      case 'no-store': noStore = true; break;
     }
   }
   const edad = segundos(cabeceras.get('Age')) ?? 0;
-  return { vence: recibido + ((revalidar ? 0 : maxAge ?? 0) - edad) * 1000, guardar };
+  const maximo = noStore ? 60 : revalidar ? 0 : maxAge ?? 0;
+  return { vence: recibido + (maximo - edad) * 1000 };
 }
 
 async function importar(jwk: Objeto): Promise<CryptoKey | undefined> {
@@ -159,6 +160,7 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
   let guardada: Coleccion | undefined;
   let activa: Descarga | undefined;
   let reintentarDesde: number | undefined;
+  let primeraDescarga = true;
   let ventanaHasta = -Infinity;
   let refrescosSinLlave = 0;
   const ausentes = new Map<string, number>();
@@ -179,7 +181,6 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
       descargasContadas.add(coleccion);
       refrescosSinLlave++;
     }
-    if (!coleccion.guardar) return;
     const hasta = instante + PAUSA_KID_AUSENTE;
     if (ausentes.size >= LIMITE_KIDS_AUSENTES) ausentes.delete(ausentes.keys().next().value!);
     ausentes.set(kid, coleccion.vence > instante ? Math.min(hasta, coleccion.vence) : hasta);
@@ -210,8 +211,11 @@ function cacheGoogle(pedir: typeof fetch, ahora: () => number) {
         }
         activa = undefined;
         reintentarDesde = undefined;
-        guardada = nueva.guardar ? nueva : undefined;
-        if (!nueva.guardar) ausentes.clear();
+        guardada = nueva;
+        if (primeraDescarga) {
+          descargasContadas.add(nueva); // La descarga inicial no es un refresco.
+          primeraDescarga = false;
+        }
         return nueva;
       }),
     };
