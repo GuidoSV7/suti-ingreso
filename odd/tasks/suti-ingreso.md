@@ -28,6 +28,9 @@ Google le entrega a la página un comprobante firmado (un token de identidad) qu
 
 - **S1.** Verifica la firma contra las llaves públicas de Google (`https://www.googleapis.com/oauth2/v3/certs`). Exige el algoritmo `RS256` y busca la llave por su `kid`. Cualquier otro algoritmo se rechaza.
 - **S2.** Guarda las llaves de Google en memoria el tiempo que diga su cabecera `Cache-Control`. Ante un `kid` desconocido las vuelve a pedir, con freno para no pedirlas en cada rechazo. Si Google no contesta, las llaves ya guardadas siguen sirviendo hasta seis horas.
+  - **Decisión del dueño:** «tratá no-store como si Google hubiera dicho max-age=60. Son llaves públicas y guardarlas 60 segundos no tiene riesgo; la consulta por una llave desconocida ya cubre la rotación.» La primera descarga exitosa no gasta cupo; solo cuentan los refrescos sin la llave buscada. La espera del almacén de nonces sigue limitada a tres segundos.
+  - **Verificado:** `R4-001`, con Google falso, devuelve `llave-desconocida` para A, A, B y C y admite el comprobante válido sin otra descarga en la misma ventana. `R3-001`: dos consultas por llaves distintas que comparten una descarga gastan un solo lugar del cupo.
+  - **Informativos pendientes:** `R1-001`, presión sobre el cupo compartido al arrancar; `R1-002`, límite general de descargas que no se cubre con una cuota de ausencias; `R4-002`, un almacén remoto podría consumir el nonce después del plazo y rechazar su repetición.
 - **S3.** Comprueba el emisor (`accounts.google.com`, con o sin `https://`), que el destinatario sea el identificador de cliente configurado, y el vencimiento con un margen de reloj de 30 segundos.
 - **S4.** Identifica a la persona por el campo `sub`, nunca por el correo. El correo cambia; `sub` no.
 - **S5.** Exige un número de un solo uso (`nonce`): el servidor lo entrega antes del ingreso, vence a los 10 minutos, y el comprobante tiene que traerlo. Usado una vez, no vale más. Así un comprobante robado no se puede repetir.
@@ -151,3 +154,9 @@ Trabaja en Worktrees paralelos
 - La verificación independiente probó el bloqueo SQLite de dos procesos y que cinco rechazos firmados o de renovación/cierre conservaran el SHA-256 del archivo. El ejemplo en modo proxy pasó en loopback con cabeceras reenviadas no confiables y con el flujo firmado de punta a punta. No se probó un proxy TLS real.
 - Revalidación independiente de `4086dd9`: 2/2 regresiones y 20/20 de la unidad en Node 24. Una pestaña nueva respeta el `Retry-After` de la otra y un fallo reciente de red no invalida un aviso de cierre confirmado más antiguo.
 - Evaluación nativa `high_risk`, pendiente de revisión: sesiones, navegador y su corrección, rutas, conexión entre verificador y sesión, ejemplo. No se abrió el PR ni se publicó el paquete.
+
+### L4 — Decisión del dueño sobre `review-bcc0e55316cdccc2`
+
+«El dueño acepta el cambio. El escenario de R4-001 no se reproduce con max-age=60; prueba en test/google.test.mjs».
+
+Pasaron las dos pruebas enfocadas en Node 24 y Node 20; en Node 24 también pasó la suite completa (94/94). El proveedor no acepta texto libre como motivo de `abandon`: ofrece `operator_disposition` o `retired_schema`. No se abandonó ni se aprobó la revisión.

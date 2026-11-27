@@ -269,6 +269,43 @@ test('no-store: A, A, B, C no impiden entrar y la descarga inicial no cuenta', a
   assert.deepEqual(e.consumos, ['nonce-prueba']);
 });
 
+test('R4-001: no-store, A, A, B y C, y después un ingreso válido sin otra descarga', async () => {
+  const e = entorno();
+  e.responderCon(() => google.respuestaLlaves({ kids: ['principal'], cacheControl: 'no-store' }));
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((kid) =>
+    google.comprobante({ cabecera: { kid } })));
+  for (const [token, pedidos] of [[a, 1], [a, 1], [b, 2], [c, 3]]) {
+    assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
+    assert.equal(e.pedidos, pedidos);
+  }
+  assert.deepEqual(e.consumos, []);
+  assert.deepEqual(await e.validar(await google.comprobante()), correcto);
+  assert.equal(e.pedidos, 3);
+  assert.deepEqual(e.consumos, ['nonce-prueba']);
+});
+
+test('R3-001: dos llaves ausentes en la misma descarga gastan un solo lugar del cupo', async () => {
+  const e = entorno();
+  assert.deepEqual(await e.validar(await google.comprobante()), correcto);
+  const [a, b, c, d, f, g] = await Promise.all(['a', 'b', 'c', 'd', 'f', 'g'].map((kid) =>
+    google.comprobante({ cabecera: { kid } })));
+  let liberar;
+  e.responderCon(() => new Promise((resolve) => { liberar = resolve; }));
+  const ambas = Promise.all([e.validar(a), e.validar(b)]);
+  assert.equal(e.pedidos, 2);
+  liberar(google.respuestaLlaves());
+  assert.deepEqual(await ambas, Array(2).fill(rechazo('llave-desconocida')));
+  assert.equal(e.pedidos, 2);
+  e.responderCon(() => google.respuestaLlaves());
+  for (const [i, token] of [c, d, f].entries()) {
+    assert.deepEqual(await e.validar(token), rechazo('llave-desconocida'));
+    assert.equal(e.pedidos, 3 + i);
+  }
+  assert.deepEqual(await e.validar(g), rechazo('google-no-disponible'));
+  assert.equal(e.pedidos, 5);
+  assert.deepEqual(e.consumos, ['nonce-prueba']);
+});
+
 test('R4-002: acota la espera del almacén de nonces a tres segundos y no admite una respuesta tardía', async (t) => {
   const e = entorno();
   const token = await google.comprobante();
