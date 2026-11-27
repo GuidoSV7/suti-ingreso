@@ -64,9 +64,10 @@ function verificarConLlaves(llaves: ReadonlyMap<string, CryptoKey>, reloj: () =>
       const payload: unknown = JSON.parse(deUtf8(datos));
       if (!objeto(payload)) return { ok: false, motivo: 'contenido' };
       const { sub, via, iat, exp, familia, extra } = payload;
-      const ahora = Math.floor(instante(reloj) / 1000);
+      const ahoraMs = instante(reloj);
+      const ahora = Math.floor(ahoraMs / 1000);
       if (typeof sub !== 'string' || !sub || typeof familia !== 'string' || !familia || via !== 'google'
-        || typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat < 0 || iat > ahora
+        || typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat < 0 || iat * 1000 - ahoraMs > 30_000
         || typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp !== iat + PLAZO_PASE_SEG
         || !objeto(extra)) return { ok: false, motivo: 'contenido' };
       if (ahora >= exp) return { ok: false, motivo: 'vencido' };

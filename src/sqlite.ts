@@ -12,7 +12,13 @@ export interface ConexionSQLite {
   };
 }
 
-type FilaRenovacion = FamiliaNueva & { revocada: 0 | 1; retirado: number | null; kid: string | null };
+type EnteroSQLite = number | bigint;
+type FilaRenovacion = Omit<FamiliaNueva, 'vence'> & {
+  vence: EnteroSQLite;
+  revocada: EnteroSQLite;
+  retirado: EnteroSQLite | null;
+  kid: string | null;
+};
 
 /** La conexión es del llamador: no usar dentro de otra transacción y cerrarla cuando termine. */
 export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
@@ -93,10 +99,16 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
     },
     rotar(huella, siguiente, reloj, kid) {
       return transaccion(() => {
-        const fila = leerHuella.get(huella) as FilaRenovacion | undefined;
-        if (!fila) return null;
+        const leida = leerHuella.get(huella) as FilaRenovacion | undefined;
+        if (!leida) return null;
+        const fila = {
+          ...leida,
+          vence: Number(leida.vence),
+          revocada: Number(leida.revocada) === 1,
+          retirado: leida.retirado === null ? null : Number(leida.retirado),
+        };
         const ahora = reloj();
-        switch (decidirRenovacion({ ...fila, revocada: fila.revocada === 1 }, ahora)) {
+        switch (decidirRenovacion(fila, ahora)) {
           case 'rechazar': return null;
           case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
           case 'revocar': cerrar.run(huella); return null;

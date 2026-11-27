@@ -55,6 +55,25 @@ test('pase Ed25519: claims, forma de verificación offline y vencimiento exacto 
   assert.deepEqual(await verificar(pase), { ok: false, motivo: 'vencido' });
 });
 
+test('R4-001: tolera 30 segundos de desfase de emisión sin mover el vencimiento', async () => {
+  const cambioDeSegundo = 1_800_000_000_000;
+  const sesiones = crearSesiones(config(await firma('reloj'), () => cambioDeSegundo + 50));
+  let ahora = cambioDeSegundo - 50;
+  const verificar = await crearVerificadorPases(await sesiones.jwks(), () => ahora);
+  const { pase, vence } = await sesiones.entrar({ sub: 'persona' });
+  const esperado = await sesiones.verificar(pase);
+  assert.equal(esperado.ok, true);
+  assert.deepEqual(await verificar(pase), esperado);
+  ahora = cambioDeSegundo - 30_000;
+  assert.deepEqual(await verificar(pase), esperado);
+  ahora--;
+  assert.deepEqual(await verificar(pase), { ok: false, motivo: 'contenido' });
+  ahora = vence * 1000 - 1;
+  assert.deepEqual(await verificar(pase), esperado);
+  ahora++;
+  assert.deepEqual(await verificar(pase), { ok: false, motivo: 'vencido' });
+});
+
 test('la rotación publica llaves viejas y nuevas, y rechaza configuraciones inválidas', async () => {
   const reloj = () => 1_800_000_000_000;
   const anterior = await firma('anterior');

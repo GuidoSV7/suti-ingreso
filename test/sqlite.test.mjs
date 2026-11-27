@@ -22,10 +22,18 @@ async function preparar(t) {
     rmSync(directorio, { recursive: true });
   });
   return {
-    abrir() {
+    abrir({ bigint = false } = {}) {
       const conexion = new sqlite.DatabaseSync(ruta);
       conexiones.add(conexion);
-      return { almacen: crearAlmacenSQLite(conexion), cerrar: () => { conexion.close(); conexiones.delete(conexion); } };
+      const db = bigint ? {
+        exec: (sql) => conexion.exec(sql),
+        prepare(sql) {
+          const consulta = conexion.prepare(sql);
+          consulta.setReadBigInts(true);
+          return consulta;
+        },
+      } : conexion;
+      return { almacen: crearAlmacenSQLite(db), cerrar: () => { conexion.close(); conexiones.delete(conexion); } };
     },
   };
 }
@@ -61,6 +69,25 @@ test('dos conexiones comparten unicidad, rotación, revocación y disposición p
   await b.borrarPersona(id);
   assert.equal(await c.renovar(tercera.secreto), null);
   assert.notEqual((await b.verificar((await c.entrar({ sub: 'uno' })).pase)).usuario, id);
+});
+
+test('R3-001: con lecturas BigInt se respeta la gracia y renovar tras cerrar devuelve null', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { almacen } = sqlite.abrir({ bigint: true });
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const clave = () => crypto.getRandomValues(new Uint8Array(32));
+  const sesiones = crearSesiones({ almacen, claveSub: clave(), claveRenovacion: clave(),
+    reloj: () => 1_800_000_000_000, firma: { kid: 'bigint', privada, publica } });
+  const inicial = await sesiones.entrar({ sub: 'persona' });
+  const girada = await sesiones.renovar(inicial.secreto);
+  assert.ok(girada);
+  await sesiones.cerrar(girada.secreto);
+  assert.equal(await sesiones.renovar(girada.secreto), null);
+  const otra = await sesiones.entrar({ sub: 'persona' });
+  const nueva = await sesiones.renovar(otra.secreto);
+  assert.ok(nueva);
+  assert.deepEqual(await sesiones.renovar(otra.secreto), nueva);
 });
 
 test('el adaptador impone unicidad y revierte la transacción si el sucesor colisiona; purga solo vencidas', async (t) => {
