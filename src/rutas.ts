@@ -17,7 +17,7 @@ export interface SesionesRutas {
   renovar(secreto: string): Resultado<EmisionRutas | null>;
   /** Método legado: no confirma una familia y la ruta ya no lo llama. */
   cerrar?(secreto: string): unknown;
-  confirmarCierre?(credencial: CredencialCierre): Resultado<string | null>;
+  confirmarCierre(credencial: CredencialCierre): Resultado<string | null>;
   verificar(pase: string): Resultado<
     { ok: true; usuario: string; vence: number; via: 'google'; extra?: unknown } | { ok: false; motivo: string }
   >;
@@ -173,6 +173,7 @@ function emitir(cabeceras: Headers, sesion: EmisionRutas, destino?: string) {
 export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promise<Response> {
   const { prefijo = '/ingreso', paginaRedireccion, sesiones, validarGoogle, claveConexion,
     ahora = Date.now, almacenNonces = crearAlmacenNoncesMemoria() } = opciones;
+  if (typeof sesiones?.confirmarCierre !== 'function') throw new TypeError('El adaptador de sesiones debe implementar confirmarCierre');
   if (prefijo !== '' && (!rutaLocal(prefijo) || prefijo.endsWith('/'))) throw new TypeError('Prefijo inválido');
   if (!rutaLocal(paginaRedireccion)) throw new TypeError('Página de redirección inválida');
   const origenes = new Set(opciones.origenes);
@@ -289,7 +290,6 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         return await ingreso(pedido, cabeceras, formulario.comprobante, ruta);
       }
       if (ruta === 'cerrar') {
-        if (pedido.headers.has('Authorization')) return invalido();
         const pase = unCampoJson(cuerpo, 'pase');
         let credencial: CredencialCierre;
         if (pase !== undefined) {
@@ -301,7 +301,6 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
           if (!secreto) return fallo(cabeceras, 401, 'cierre-no-confirmado');
           credencial = { secreto };
         }
-        if (!sesiones.confirmarCierre) return fallo(cabeceras, 503, 'cierre-no-confirmado');
         const familia = await sesiones.confirmarCierre(credencial);
         return familia ? respuesta(cabeceras, 200, { estado: 'cerrado', familia }) : fallo(cabeceras, 401, 'cierre-no-confirmado');
       }

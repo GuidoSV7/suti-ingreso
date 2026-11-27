@@ -40,7 +40,7 @@ export interface AlmacenSesion {
   /** Revoca la familia de cualquier huella conocida, incluso retirada. Es idempotente. */
   cerrar(huella: string): Pendiente<void>;
   /** Confirma solo una familia vigente, aun si ya fue revocada. Lee el reloj bajo exclusividad. */
-  confirmarCierre?(objetivo: ObjetivoCierre, reloj: () => number): Pendiente<string | null>;
+  confirmarCierre(objetivo: ObjetivoCierre, reloj: () => number): Pendiente<string | null>;
   borrarPersona(usuario: string): Pendiente<void>;
   /** Quita familias vencidas y sus huellas, no las personas. Devuelve cuántas familias quitó. */
   depurar(ahora: number): Pendiente<number>;

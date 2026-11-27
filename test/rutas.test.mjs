@@ -263,6 +263,28 @@ test('redirección: Google envía formulario y doble CSRF; el éxito emite solo 
   assert.deepEqual(e.llamadas.entrar, [{ sub: 'google-sub', correo: 'persona@example.test' }]);
 });
 
+test('crearRutas exige un método confirmarCierre al montar el adaptador', () => {
+  const { opciones, llamadas } = entorno();
+  const { confirmarCierre: _confirmar, ...sesiones } = opciones.sesiones;
+  const error = { name: 'TypeError', message: 'El adaptador de sesiones debe implementar confirmarCierre' };
+  assert.throws(() => crearRutas({ ...opciones, sesiones }), error);
+  assert.throws(() => crearRutas({ ...opciones, sesiones: { ...sesiones, confirmarCierre: true } }), error);
+  assert.deepEqual(Object.values(llamadas), [[], [], [], [], []]);
+});
+
+test('cerrar ignora una cabecera Authorization genérica y usa la cookie con {}', async () => {
+  const e = entorno();
+  const reto = await desafio(e.rutas);
+  const ingreso = await ventana(e.rutas, e.firmar(reto.nonce), reto.cookie);
+  const [cookie] = ingreso.headers.getSetCookie()[0].split(';');
+  const cierre = await json(e.rutas, '/ingreso/cerrar', {}, { cookie, extra: { Authorization: 'Basic ZGVtbw==' } });
+  await respuesta(cierre, 200, { estado: 'cerrado', familia: 'familia-cerrada' });
+  assert.deepEqual(cierre.headers.getSetCookie(), []);
+  assert.deepEqual(e.llamadas.cerrar, ['secreto-entrada']);
+  assert.deepEqual(e.llamadas.verificar, []);
+  await error(await json(e.rutas, '/ingreso/renovar', {}, { cookie }), 401, 'sesion-invalida');
+});
+
 test('renovar y cerrar conservan las defensas de origen y CSRF, sin cambiar estado al rechazar', async () => {
   const e = entorno();
   e.sesiones.add('secreto-entrada');
@@ -292,7 +314,6 @@ test('renovar y cerrar conservan las defensas de origen y CSRF, sin cambiar esta
   for (const cuerpo of ['{"pase":"a","pase":"b"}', '{"pase":"a","extra":1}', '{"pase":']) {
     await error(await json(e.rutas, '/ingreso/cerrar', cuerpo, { cookie, crudo: true }), 400, 'cierre-no-confirmado');
   }
-  await error(await json(e.rutas, '/ingreso/cerrar', {}, { cookie, extra: { Authorization: 'Bearer invalido' } }), 400, 'cierre-no-confirmado');
   assert.deepEqual(e.llamadas.renovar, []);
   assert.deepEqual(e.llamadas.cerrar, []);
   assert.deepEqual([...e.sesiones], ['secreto-entrada']);

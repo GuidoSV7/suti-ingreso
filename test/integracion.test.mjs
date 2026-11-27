@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { crearGoogleFalso } from './falso-google.mjs';
-import { crearAlmacenMemoria, crearAlmacenNoncesMemoria, crearServidorIngreso, crearVerificadorPases } from '../dist/servidor.js';
+import { crearAlmacenMemoria, crearAlmacenNoncesMemoria, crearServidorIngreso, crearSesiones, crearVerificadorPases } from '../dist/servidor.js';
 
 const origen = 'https://evento.example';
 let instante;
@@ -32,9 +32,9 @@ function entorno(relojSesion, cambios, almacen) {
   if (almacen) config.sesion.almacen = almacen;
   const { atender, sesiones } = crearServidorIngreso({ ...config, ...cambios });
   const pedido = (ruta, init) => atender(new Request(`${origen}${ruta}`, init));
-  const post = (ruta, datos, cookie) => pedido(`/ingreso/${ruta}`, {
+  const post = (ruta, datos, cookie, cabeceras = {}) => pedido(`/ingreso/${ruta}`, {
     method: 'POST', body: JSON.stringify(datos), headers: {
-      Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1', ...(cookie && { Cookie: cookie }),
+      Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1', ...(cookie && { Cookie: cookie }), ...cabeceras,
     },
   });
   const form = (credential, cookie, csrf = 'doble-envio') => pedido('/ingreso/redireccion', {
@@ -63,6 +63,18 @@ test('el servidor exige configurar claveConexion al construirse', () => {
     assert.throws(() => crearServidorIngreso({ ...sinResolver, claveConexion }), error);
   }
 });
+
+for (const construir of [crearSesiones, crearServidorIngreso]) {
+  test(`${construir.name} exige confirmarCierre al construir`, () => {
+    const config = configuracion();
+    const { confirmarCierre: _confirmar, ...legado } = config.sesion.almacen;
+    const error = { name: 'TypeError', message: 'El almacén debe implementar confirmarCierre' };
+    for (const almacen of [legado, { ...legado, confirmarCierre: 1 }]) {
+      const sesion = { ...config.sesion, almacen };
+      assert.throws(() => construir(construir === crearSesiones ? sesion : { ...config, sesion }), error);
+    }
+  });
+}
 
 test('claveConexion: false desactiva los dos cupos por conexión, no el tope global', async () => {
   const e = entorno(undefined, { claveConexion: false });
@@ -203,6 +215,23 @@ test('un pase expirado solo cierra antes de iat + 30 días, aunque otro giro ext
   await resultadoCierre(await e.post('cerrar', { pase }), 200, familia(b.pase));
 });
 
+test('cerrar con {} y Bearer vencido revoca solo la familia de la cookie', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  instante += 900_000;
+  assert.deepEqual(await e.sesiones.verificar(a.pase), { ok: false, motivo: 'vencido' });
+  const b = await entrarEnVentana(e);
+  const auth = { Authorization: `Bearer ${a.pase}` };
+  await resultadoCierre(await e.post('cerrar', {}, b.cookie, auth), 200, familia(b.pase));
+  const muerta = await e.post('renovar', {}, b.cookie);
+  assert.equal(muerta.status, 401);
+  assert.equal(await muerta.text(), '{"motivo":"sesion-invalida"}');
+  assert.deepEqual(muerta.headers.getSetCookie(), []);
+  const viva = await e.post('renovar', {}, a.cookie);
+  assert.equal(viva.status, 200);
+  assert.equal(familia((await viva.json()).pase), familia(a.pase));
+});
+
 test('un pase inválido o un almacén caído nunca recurre a la cookie legítima', async () => {
   const memoria = crearAlmacenMemoria();
   let disponible = false;
@@ -219,6 +248,7 @@ test('un pase inválido o un almacén caído nunca recurre a la cookie legítima
   for (const datos of [{ pase: partes.join('.') }, { pase: '' }, { pase: 'malformado' }]) {
     await resultadoCierre(await e.post('cerrar', datos, cookie), 401);
   }
+  await resultadoCierre(await e.post('cerrar', { pase: partes.join('.') }, cookie, { Authorization: `Bearer ${pase}` }), 401);
   for (const datos of [{ pase: null }, { pase: 1 }]) await resultadoCierre(await e.post('cerrar', datos, cookie), 400);
   for (const datos of [{ pase }, {}]) await resultadoCierre(await e.post('cerrar', datos, cookie), 503);
   const viva = await e.post('renovar', {}, cookie);

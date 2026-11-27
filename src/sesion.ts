@@ -38,6 +38,7 @@ export interface Sesiones {
 /** Recibe una identidad que ya verificó el llamador; no valida comprobantes de Google. */
 export function crearSesiones(config: ConfigSesion): Sesiones {
   const { almacen, reloj = Date.now, extra: calcularExtra } = config;
+  if (typeof almacen?.confirmarCierre !== 'function') throw new TypeError('El almacén debe implementar confirmarCierre');
   const leerReloj = () => instante(reloj);
   const activa = { ...config.firma };
   const anteriores = config.anteriores?.map((llave) => ({ ...llave })) ?? [];
@@ -108,7 +109,6 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
         if (!bytes) return null;
         objetivo = { huella: await huellaSecreto(bytes) };
       }
-      if (!almacen.confirmarCierre) throw new Error('El almacén no puede confirmar el cierre');
       return almacen.confirmarCierre(objetivo, leerReloj);
     },
     async verificar(pase) { return (await firmaLista()).verificar(pase); },
