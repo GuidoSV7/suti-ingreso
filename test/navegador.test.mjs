@@ -474,3 +474,41 @@ test('disponer cancela el trabajo y no aplica una respuesta tardía', async (t) 
   assert.equal(a.obtenerPase(), null);
   assert.equal(e.alarmas.size, 0);
 });
+
+test('un nuevo tab respeta Retry-After vigente de otro tab aun después del primer segundo', async (t) => {
+  const e = entorno(t, { coordinar: true });
+  const a = e.cliente();
+  e.poner(respuesta({}, 429, { 'Retry-After': '10' }), pase('nuevo'));
+  const primera = a.iniciar();
+  await vaciar();
+  await e.avanzar(100);
+  assert.equal(await primera, null);
+  await e.avanzar(1500);
+  const segunda = e.cliente().iniciar();
+  await vaciar();
+  await e.entregar();
+  await e.avanzar(100);
+  assert.deepEqual(e.pedidos.map((p) => p.url), ['https://app.example/ingreso/renovar']);
+  assert.equal(await segunda, null);
+});
+
+test('un error de renovación más reciente no oculta un cierre confirmado en otra pestaña', async (t) => {
+  const e = entorno(t, { coordinar: true });
+  const a = e.cliente();
+  const b = e.cliente();
+  let salidas = 0;
+  a.alSalir(() => { salidas++; });
+  e.poner(pase('activo'), cerrado(), respuesta({}, 503, { 'Retry-After': '7' }));
+  const primera = a.iniciar();
+  await vaciar();
+  await e.avanzar(100);
+  assert.equal(await primera, 'activo');
+  await e.entregar();
+  await e.avanzar(59_899);
+  await b.cerrar();
+  assert.equal(b.obtenerPase(), null);
+  await e.avanzar(200);
+  assert.deepEqual(e.pedidos.map((p) => new URL(p.url).pathname), ['/ingreso/renovar', '/ingreso/cerrar', '/ingreso/renovar']);
+  await e.entregar();
+  assert.deepEqual([a.obtenerPase(), salidas], [null, 1]);
+});

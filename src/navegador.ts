@@ -122,11 +122,10 @@ function leerAviso(dato: unknown): Aviso | undefined {
 
 function reutilizable(aviso: Aviso, arranque: boolean): boolean {
   const ahora = Date.now();
+  if (aviso.tipo === 'esperar') return ahora < aviso.desde;
   if (arranque && momento() - aviso.momento > frescuraArranque) return false;
-  if (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso') {
-    return ahora < aviso.renovarEn && ahora < aviso.valor.vence * 1000;
-  }
-  return aviso.tipo === 'esperar' && ahora < aviso.desde;
+  return (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso')
+    && ahora < aviso.renovarEn && ahora < aviso.valor.vence * 1000;
 }
 
 function programar(hora: number, tarea: () => void): () => void {
@@ -183,6 +182,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   let epoca = 0;
   let revision = 0;
   let ultimoAviso = -1;
+  let ultimoEstado = -1;
   let ultimoCierre = -1;
   let resultadoPropio: Aviso | undefined;
   let consulta: Consulta | undefined;
@@ -236,10 +236,12 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   function aplicar(aviso: Aviso, propio: boolean): void {
     const definitivo = aviso.tipo === 'cerrado' || aviso.tipo === 'invalida';
     if (vida.signal.aborted || (!propio && cierre && !definitivo)) return;
-    if (!propio && (aviso.momento < ultimoAviso || (!definitivo && aviso.momento === ultimoAviso))) return;
+    // Un error transitorio posterior no desmiente un cierre confirmado que estaba en cola.
+    if (!propio && (definitivo ? aviso.momento < ultimoEstado : aviso.momento <= ultimoAviso)) return;
     if (!propio && !definitivo && aviso.momento <= ultimoCierre) return;
     if (invalidada && (aviso.tipo === 'renovado' || aviso.tipo === 'esperar')) return;
-    ultimoAviso = aviso.momento;
+    ultimoAviso = Math.max(ultimoAviso, aviso.momento);
+    if (aviso.tipo !== 'esperar') ultimoEstado = aviso.momento;
     resultadoPropio = propio && !definitivo ? aviso : undefined;
     revision++;
     despertar();
