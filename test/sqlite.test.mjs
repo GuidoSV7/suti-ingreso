@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { crearAlmacenSQLite } from '../dist/sqlite.js';
+import { crearSesiones } from '../dist/sesion.js';
+
+async function preparar(t) {
+  let sqlite;
+  try { sqlite = await import('node:sqlite'); }
+  catch (error) {
+    if (error.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw error;
+    t.skip('node:sqlite no está disponible; en Node 20 se inyecta un driver compatible');
+    return null;
+  }
+  const directorio = mkdtempSync(join(tmpdir(), 'suti-sqlite-'));
+  const ruta = join(directorio, 'sesiones.sqlite');
+  const conexiones = new Set();
+  t.after(() => {
+    for (const conexion of conexiones) conexion.close();
+    rmSync(directorio, { recursive: true });
+  });
+  return {
+    abrir() {
+      const conexion = new sqlite.DatabaseSync(ruta);
+      conexiones.add(conexion);
+      return { almacen: crearAlmacenSQLite(conexion), cerrar: () => { conexion.close(); conexiones.delete(conexion); } };
+    },
+  };
+}
+
+test('dos conexiones comparten unicidad, rotación, revocación y disposición por borrado', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { almacen: almacenA, cerrar } = sqlite.abrir();
+  const { almacen: almacenB } = sqlite.abrir();
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  let ahora = 1_800_000_000_000;
+  const clave = () => crypto.getRandomValues(new Uint8Array(32));
+  const config = { claveSub: clave(), claveRenovacion: clave(), reloj: () => ahora, firma: { kid: 'sqlite', privada, publica } };
+  const a = crearSesiones({ ...config, almacen: almacenA });
+  const b = crearSesiones({ ...config, almacen: almacenB });
+  const [primera, segunda] = await Promise.all([a.entrar({ sub: 'uno' }), b.entrar({ sub: 'uno' })]);
+  const id = (await a.verificar(primera.pase)).usuario;
+  assert.equal((await b.verificar(segunda.pase)).usuario, id);
+  const [giros, repetido] = await Promise.all([a.renovar(primera.secreto), b.renovar(primera.secreto)]);
+  assert.ok(giros);
+  assert.deepEqual(giros, repetido);
+  cerrar();
+  const c = crearSesiones({ ...config, almacen: sqlite.abrir().almacen });
+  ahora += 10_000;
+  assert.equal(await c.renovar(primera.secreto), null);
+  assert.equal(await b.renovar(giros.secreto), null);
+  const rotada = await b.renovar(segunda.secreto);
+  assert.ok(rotada);
+  const [concurrente] = await Promise.all([c.renovar(rotada.secreto), b.cerrar(segunda.secreto)]);
+  if (concurrente) assert.equal(await c.renovar(concurrente.secreto), null);
+  assert.equal(await c.renovar(rotada.secreto), null);
+  const tercera = await c.entrar({ sub: 'uno' });
+  await b.borrarPersona(id);
+  assert.equal(await c.renovar(tercera.secreto), null);
+  assert.notEqual((await b.verificar((await c.entrar({ sub: 'uno' })).pase)).usuario, id);
+});
+
+test('el adaptador impone unicidad y revierte la transacción si el sucesor colisiona; purga solo vencidas', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { almacen } = sqlite.abrir();
+  const { almacen: otra } = sqlite.abrir();
+  const ahora = 1_800_000_000_000;
+  const fin = ahora + 30 * 86_400_000;
+  assert.equal(almacen.guardarPersona({ usuario: 'u1', huellaSub: 's1' }), 'u1');
+  assert.equal(otra.guardarPersona({ usuario: 'u2', huellaSub: 's1' }), 'u1');
+  assert.throws(() => otra.guardarPersona({ usuario: 'u1', huellaSub: 's2' }), /UNIQUE/);
+  const fila = { usuario: 'u1', extra: '{}', vence: fin };
+  assert.equal(otra.crearFamilia({ ...fila, familia: 'noexiste', usuario: 'u2' }, 'h2'), false);
+  assert.equal(almacen.crearFamilia({ ...fila, familia: 'f1' }, 'h1'), true);
+  assert.throws(() => otra.crearFamilia({ ...fila, familia: 'f2' }, 'h1'), /UNIQUE/);
+  assert.equal(otra.crearFamilia({ ...fila, familia: 'f2', vence: fin + 1 }, 'h2'), true);
+  assert.throws(() => otra.rotar('h1', 'h2', () => ahora, 'k1'), /UNIQUE/);
+  assert.equal(almacen.rotar('h1', 'h3', () => ahora, 'k2').kid, 'k2');
+  assert.equal(otra.rotar('h1', 'h3', () => ahora + 1, 'k3').kid, 'k2');
+  assert.equal(almacen.depurar(fin), 1);
+  assert.equal(otra.rotar('h3', 'h4', () => fin, 'k1'), null);
+  assert.equal(otra.rotar('h1', 'h4', () => fin, 'k1'), null);
+  assert.equal(otra.rotar('h2', 'h4', () => fin, 'k1').familia, 'f2');
+});

@@ -1,0 +1,115 @@
+import { datosRenovacion, decidirRenovacion, PLAZO_RENOVACION_MS } from './almacen.js';
+import type { AlmacenSesion, FamiliaNueva } from './almacen.js';
+
+type ParametroSQLite = string | number | null;
+
+/** Subconjunto síncrono de DatabaseSync (node:sqlite) y better-sqlite3. */
+export interface ConexionSQLite {
+  exec(sql: string): unknown;
+  prepare(sql: string): {
+    get(...parametros: ParametroSQLite[]): unknown;
+    run(...parametros: ParametroSQLite[]): { changes: number | bigint };
+  };
+}
+
+type FilaRenovacion = FamiliaNueva & { revocada: 0 | 1; retirado: number | null; kid: string | null };
+
+/** La conexión es del llamador: no usar dentro de otra transacción y cerrarla cuando termine. */
+export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
+  function transaccion<T>(operacion: () => T): T {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const resultado = operacion();
+      db.exec('COMMIT');
+      return resultado;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  transaccion(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS suti_personas (
+      usuario TEXT NOT NULL PRIMARY KEY,
+      huella_sub TEXT NOT NULL UNIQUE,
+      correo_cifrado TEXT
+    );
+    CREATE TABLE IF NOT EXISTS suti_familias (
+      familia TEXT NOT NULL PRIMARY KEY,
+      usuario TEXT NOT NULL REFERENCES suti_personas(usuario) ON DELETE CASCADE,
+      extra TEXT NOT NULL,
+      vence INTEGER NOT NULL,
+      revocada INTEGER NOT NULL DEFAULT 0 CHECK (revocada IN (0, 1))
+    );
+    CREATE INDEX IF NOT EXISTS suti_familias_usuario ON suti_familias(usuario);
+    CREATE INDEX IF NOT EXISTS suti_familias_vence ON suti_familias(vence);
+    CREATE TABLE IF NOT EXISTS suti_renovaciones (
+      huella TEXT NOT NULL PRIMARY KEY,
+      familia TEXT NOT NULL REFERENCES suti_familias(familia) ON DELETE CASCADE,
+      retirado INTEGER,
+      kid TEXT,
+      CHECK ((retirado IS NULL) = (kid IS NULL))
+    );
+    CREATE INDEX IF NOT EXISTS suti_renovaciones_familia ON suti_renovaciones(familia);
+    CREATE UNIQUE INDEX IF NOT EXISTS suti_renovaciones_activa ON suti_renovaciones(familia) WHERE retirado IS NULL;
+  `));
+
+  const guardarPersona = db.prepare(`
+    INSERT INTO suti_personas (usuario, huella_sub, correo_cifrado) VALUES (?, ?, ?)
+    ON CONFLICT(huella_sub) DO UPDATE SET correo_cifrado = COALESCE(excluded.correo_cifrado, suti_personas.correo_cifrado)
+    RETURNING usuario
+  `);
+  const crearFamilia = db.prepare(`
+    INSERT INTO suti_familias (familia, usuario, extra, vence)
+    SELECT ?, usuario, ?, ? FROM suti_personas WHERE usuario = ?
+  `);
+  const insertarHuella = db.prepare('INSERT INTO suti_renovaciones (huella, familia) VALUES (?, ?)');
+  const leerHuella = db.prepare(`
+    SELECT f.familia, f.usuario, f.extra, f.vence, f.revocada, r.retirado, r.kid
+    FROM suti_renovaciones r JOIN suti_familias f ON r.familia = f.familia WHERE r.huella = ?
+  `);
+  const retirar = db.prepare('UPDATE suti_renovaciones SET retirado = ?, kid = ? WHERE huella = ?');
+  const extender = db.prepare('UPDATE suti_familias SET vence = ? WHERE familia = ?');
+  const cerrar = db.prepare(`
+    UPDATE suti_familias SET revocada = 1
+    WHERE familia = (SELECT familia FROM suti_renovaciones WHERE huella = ?)
+  `);
+  const borrar = db.prepare('DELETE FROM suti_personas WHERE usuario = ?');
+  const depurar = db.prepare('DELETE FROM suti_familias WHERE vence <= ?');
+
+  return {
+    guardarPersona(persona) {
+      const fila = guardarPersona.get(persona.usuario, persona.huellaSub, persona.correoCifrado ?? null) as { usuario: string };
+      return fila.usuario;
+    },
+    crearFamilia(familia, huella) {
+      return transaccion(() => {
+        const resultado = crearFamilia.run(familia.familia, familia.extra, familia.vence, familia.usuario);
+        if (Number(resultado.changes) === 0) return false;
+        insertarHuella.run(huella, familia.familia);
+        return true;
+      });
+    },
+    rotar(huella, siguiente, reloj, kid) {
+      return transaccion(() => {
+        const fila = leerHuella.get(huella) as FilaRenovacion | undefined;
+        if (!fila) return null;
+        const ahora = reloj();
+        switch (decidirRenovacion({ ...fila, revocada: fila.revocada === 1 }, ahora)) {
+          case 'rechazar': return null;
+          case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
+          case 'revocar': cerrar.run(huella); return null;
+          case 'girar':
+            retirar.run(ahora, kid, huella);
+            insertarHuella.run(siguiente, fila.familia);
+            extender.run(ahora + PLAZO_RENOVACION_MS, fila.familia);
+            return datosRenovacion(fila, kid, ahora);
+        }
+      });
+    },
+    cerrar(huella) { cerrar.run(huella); },
+    borrarPersona(usuario) { borrar.run(usuario); },
+    depurar(ahora) { return Number(depurar.run(ahora).changes); },
+  };
+}

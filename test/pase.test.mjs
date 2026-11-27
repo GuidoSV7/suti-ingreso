@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { crearAlmacenMemoria } from '../dist/almacen.js';
+import { crearVerificadorPases } from '../dist/pase.js';
+import { crearSesiones } from '../dist/sesion.js';
+
+async function firma(kid) {
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  return { kid, privada, publica };
+}
+
+function config(firma, reloj) {
+  return {
+    firma, reloj, almacen: crearAlmacenMemoria(),
+    claveSub: crypto.getRandomValues(new Uint8Array(32)),
+    claveRenovacion: crypto.getRandomValues(new Uint8Array(32)),
+    extra: () => ({ red: 'prueba', capacidades: ['leer'] }),
+  };
+}
+
+const partes = (pase) => pase.split('.');
+const leer = (parte) => JSON.parse(Buffer.from(parte, 'base64url').toString('utf8'));
+const codificar = (valor) => Buffer.from(JSON.stringify(valor)).toString('base64url');
+
+test('pase Ed25519: claims, forma de verificación offline y vencimiento exacto de 15 minutos', async () => {
+  const inicio = 1_800_000_000_000;
+  let ahora = inicio;
+  const sesiones = crearSesiones(config(await firma('actual'), () => ahora));
+  const { pase, vence } = await sesiones.entrar({ sub: 'de-google' });
+  const [encabezado, cuerpo, firmaJwt] = partes(pase);
+  assert.deepEqual(leer(encabezado), { alg: 'EdDSA', typ: 'JWT', kid: 'actual' });
+  const claims = leer(cuerpo);
+  assert.equal(vence, inicio / 1000 + 900);
+  assert.deepEqual(claims, {
+    sub: claims.sub, via: 'google', iat: inicio / 1000, exp: vence,
+    familia: claims.familia, extra: { red: 'prueba', capacidades: ['leer'] },
+  });
+  assert.match(claims.sub, /^[\w-]{22}$/);
+  assert.match(claims.familia, /^[\w-]{22}$/);
+  assert.notEqual(claims.sub, 'de-google');
+  const jwks = await sesiones.jwks();
+  assert.deepEqual(jwks, { keys: [{ kty: 'OKP', crv: 'Ed25519', kid: 'actual', alg: 'EdDSA', use: 'sig', x: jwks.keys[0].x }] });
+  assert.match(jwks.keys[0].x, /^[\w-]{43}$/);
+  const verificar = await crearVerificadorPases(jwks, () => ahora);
+  const esperado = { ok: true, usuario: claims.sub, vence, via: 'google', extra: claims.extra };
+  assert.deepEqual(await verificar(pase), esperado);
+  assert.deepEqual(await sesiones.verificar(pase), esperado);
+  assert.deepEqual(await verificar(`${encabezado}.${codificar({ ...claims, sub: 'impostor' })}.${firmaJwt}`), { ok: false, motivo: 'firma' });
+  assert.deepEqual(await verificar(`${codificar({ alg: 'none', typ: 'JWT', kid: 'actual' })}.${cuerpo}.${firmaJwt}`), { ok: false, motivo: 'algoritmo' });
+  assert.deepEqual(await verificar(`${codificar({ alg: 'EdDSA', typ: 'JWT', kid: 'ajena' })}.${cuerpo}.${firmaJwt}`), { ok: false, motivo: 'llave' });
+  assert.deepEqual(await verificar(`${encabezado}.${cuerpo}.`), { ok: false, motivo: 'formato' });
+  ahora = vence * 1000 - 1;
+  assert.deepEqual(await verificar(pase), esperado);
+  ahora++;
+  assert.deepEqual(await verificar(pase), { ok: false, motivo: 'vencido' });
+});
+
+test('la rotación publica llaves viejas y nuevas, y rechaza configuraciones inválidas', async () => {
+  const reloj = () => 1_800_000_000_000;
+  const anterior = await firma('anterior');
+  const activa = await firma('activa');
+  const vieja = crearSesiones(config(anterior, reloj));
+  const nueva = crearSesiones({ ...config(activa, reloj), anteriores: [{ kid: anterior.kid, publica: anterior.publica }] });
+  const jwks = await nueva.jwks();
+  assert.deepEqual(jwks.keys.map(({ kid }) => kid), ['activa', 'anterior']);
+  const verificar = await crearVerificadorPases(jwks, reloj);
+  assert.equal((await verificar((await vieja.entrar({ sub: 'a' })).pase)).ok, true);
+  assert.equal((await verificar((await nueva.entrar({ sub: 'a' })).pase)).ok, true);
+  assert.deepEqual(await vieja.verificar((await nueva.entrar({ sub: 'a' })).pase), { ok: false, motivo: 'llave' });
+  await assert.rejects(async () => crearSesiones({ ...config(activa, reloj), anteriores: [activa] }).jwks(), /kid repetido/);
+  await assert.rejects(async () => crearSesiones(config({ ...activa, publica: anterior.publica }, reloj)).jwks(), /no coinciden/);
+  await assert.rejects(async () => crearSesiones(config({ ...activa, privada: activa.publica }, reloj)).jwks(), /privada Ed25519/);
+  await assert.rejects(crearVerificadorPases({ keys: [jwks.keys[0], jwks.keys[0]] }, reloj), /kid repetido/);
+  await assert.rejects(crearVerificadorPases({ keys: [{ ...jwks.keys[0], crv: 'X25519' }] }, reloj), /JWK Ed25519/);
+});
