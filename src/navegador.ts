@@ -1,0 +1,498 @@
+export type ModoIngreso = 'ventana' | 'redireccion';
+
+export interface OpcionesIngreso {
+  clienteGoogle: string;
+  prefijo?: string;
+  modo?: ModoIngreso;
+}
+
+export interface IngresoNavegador {
+  mostrarBoton(contenedor: HTMLElement): Promise<void>;
+  iniciar(): Promise<string | null>;
+  obtenerPase(): string | null;
+  alEntrar(avisar: (pase: string) => void): () => void;
+  alSalir(avisar: () => void): () => void;
+  cerrar(): Promise<void>;
+  disponer(): void;
+}
+
+type GIS = {
+  initialize(config: {
+    client_id: string; nonce: string; auto_select: false;
+  } & ({ ux_mode: 'popup'; callback: (dato: { credential?: string }) => void }
+    | { ux_mode: 'redirect'; login_uri: string })): void;
+  renderButton(contenedor: HTMLElement, opciones: { type: 'standard' }): void;
+};
+
+type Pase = { pase: string; vence: number };
+type Respuesta<T> = { tipo: 'ok'; valor: T } | { tipo: 'invalida' | 'rechazada' }
+  | { tipo: 'reintentar'; desde: number };
+type Aviso = { momento: number } & (
+  { tipo: 'renovado' | 'ingreso'; valor: Pase; renovarEn: number }
+  | { tipo: 'cerrado' | 'invalida' }
+  | { tipo: 'esperar'; desde: number; demora: number }
+);
+type Consulta = { id: string; arranque: boolean };
+type Mensaje = Aviso | ({ tipo: 'consultar' } & Consulta) | { tipo: 'resultado'; id: string; aviso: Aviso };
+
+const maxTemporizador = 2_147_483_647;
+const vigenciaNonce = 600_000;
+const esperaPar = 500;
+const esperaConsulta = 100;
+const frescuraArranque = 1000;
+const textoNavegador = 'Abrí el enlace en el navegador del teléfono.';
+const cargasGIS = new WeakMap<Document, Promise<GIS>>();
+
+function leerGIS(): GIS | undefined {
+  return (window as Window & { google?: { accounts?: { id?: GIS } } }).google?.accounts?.id;
+}
+
+function cargarGIS(): Promise<GIS> {
+  const listo = leerGIS();
+  if (listo) return Promise.resolve(listo);
+  const existente = cargasGIS.get(document);
+  if (existente) return existente;
+  const pagina = document;
+  const guion = pagina.createElement('script');
+  guion.src = 'https://accounts.google.com/gsi/client';
+  guion.async = true;
+  const carga = new Promise<GIS>((resolver, rechazar) => {
+    const fallo = () => rechazar(new Error('No se pudo cargar el botón de Google.'));
+    guion.onerror = fallo;
+    guion.onload = () => {
+      const gis = leerGIS();
+      if (gis) resolver(gis);
+      else fallo();
+    };
+    pagina.head.append(guion);
+  }).catch((error) => {
+    cargasGIS.delete(pagina);
+    guion.remove();
+    throw error;
+  });
+  cargasGIS.set(pagina, carga);
+  return carga;
+}
+
+function campos(dato: unknown): Record<string, unknown> {
+  return dato && typeof dato === 'object' ? dato as Record<string, unknown> : {};
+}
+
+function leerPase(dato: unknown): Pase | undefined {
+  const { pase, vence } = campos(dato);
+  if (typeof pase === 'string' && pase && typeof vence === 'number'
+    && Number.isSafeInteger(vence * 1000) && vence * 1000 > Date.now()) return { pase, vence };
+}
+
+function fechaReintento(cabecera: string | null): number {
+  const valor = cabecera?.trim();
+  if (!valor) return 0;
+  if (/^\d+$/.test(valor)) return Math.min(Number.MAX_SAFE_INTEGER, Date.now() + Number(valor) * 1000);
+  return /[A-Za-z]/.test(valor) ? Date.parse(valor) || 0 : 0;
+}
+
+function fechaProxima(servidor: number, demora: number): number {
+  const ahora = Date.now();
+  return servidor >= ahora ? Math.max(ahora + 1000, servidor) : ahora + demora;
+}
+
+// Entre pestañas, no usar un reloj que pueda retroceder por un ajuste de hora.
+const momento = () => performance.timeOrigin + performance.now();
+
+function avisoPase(tipo: 'renovado' | 'ingreso', valor: Pase): Aviso {
+  const ahora = Date.now();
+  const queda = valor.vence * 1000 - ahora;
+  return { tipo, valor, momento: momento(), renovarEn: ahora + Math.max(500, queda - Math.min(60_000, queda / 2)) };
+}
+
+function leerAviso(dato: unknown): Aviso | undefined {
+  const { tipo, momento, valor, renovarEn, desde, demora } = campos(dato);
+  if (typeof momento !== 'number' || !Number.isFinite(momento)) return;
+  if (tipo === 'cerrado' || tipo === 'invalida') return { tipo, momento };
+  if (tipo === 'ingreso' || tipo === 'renovado') {
+    const pase = leerPase(valor);
+    if (pase && typeof renovarEn === 'number' && Number.isFinite(renovarEn)) {
+      return { tipo, momento, valor: pase, renovarEn };
+    }
+  } else if (tipo === 'esperar' && typeof desde === 'number' && Number.isFinite(desde)
+    && typeof demora === 'number' && demora >= 1000 && demora <= 30_000) {
+    return { tipo, momento, desde, demora };
+  }
+}
+
+function reutilizable(aviso: Aviso, arranque: boolean): boolean {
+  const ahora = Date.now();
+  if (arranque && momento() - aviso.momento > frescuraArranque) return false;
+  if (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso') {
+    return ahora < aviso.renovarEn && ahora < aviso.valor.vence * 1000;
+  }
+  return aviso.tipo === 'esperar' && ahora < aviso.desde;
+}
+
+function programar(hora: number, tarea: () => void): () => void {
+  let id: ReturnType<typeof setTimeout>;
+  const armar = () => {
+    id = setTimeout(() => {
+      if (Date.now() < hora) armar();
+      else tarea();
+    }, Math.min(maxTemporizador, Math.max(0, hora - Date.now())));
+  };
+  armar();
+  return () => clearTimeout(id);
+}
+
+function mientrasVivo<T>(promesa: Promise<T>, senal: AbortSignal): Promise<T> {
+  return new Promise((resolver, rechazar) => {
+    const cancelar = () => rechazar(senal.reason);
+    if (senal.aborted) cancelar();
+    else senal.addEventListener('abort', cancelar, { once: true });
+    promesa.then(resolver, rechazar).finally(() => senal.removeEventListener('abort', cancelar));
+  });
+}
+
+function suscribir<T extends (...args: never[]) => void>(conjunto: Set<T>, fn: T): () => void {
+  conjunto.add(fn);
+  return () => { conjunto.delete(fn); };
+}
+
+function emitir<T extends unknown[]>(conjunto: Set<(...args: T) => void>, ...args: T): void {
+  for (const fn of conjunto) {
+    try { fn(...args); } catch { /* Un observador no cambia el resultado de la sesión. */ }
+  }
+}
+
+export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
+  const url = new URL(opciones.prefijo ?? '/ingreso', window.location.href);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('El prefijo de ingreso no es válido.');
+  }
+  const prefijo = url.href.replace(/\/+$/, '');
+  const nombre = `suti-ingreso:${prefijo}`;
+  const vida = new AbortController();
+  const entradas = new Set<(pase: string) => void>();
+  const salidas = new Set<() => void>();
+  const esperando = new Set<() => void>();
+  const locks = navigator.locks;
+  let canal: BroadcastChannel | undefined;
+  if (locks && typeof BroadcastChannel === 'function') {
+    try { canal = new BroadcastChannel(nombre); } catch { /* Gracia del servidor. */ }
+  }
+
+  let actual: Pase | undefined;
+  let invalidada = false;
+  let epoca = 0;
+  let revision = 0;
+  let ultimoAviso = -1;
+  let ultimoCierre = -1;
+  let resultadoPropio: Aviso | undefined;
+  let consulta: Consulta | undefined;
+  let demora = 1000;
+  let proxima = 0;
+  let cancelarAlarma: (() => void) | undefined;
+  let cola: Promise<unknown> = Promise.resolve();
+  let renovacion: Promise<string | null> | undefined;
+  let cierre: Promise<void> | undefined;
+  let confirmarCierre: (() => void) | undefined;
+  let boton: { contenedor: HTMLElement; control: AbortController } | undefined;
+
+  function obtenerPase(): string | null {
+    return actual && actual.vence * 1000 > Date.now() ? actual.pase : null;
+  }
+
+  function quitarBoton(): void {
+    boton?.control.abort();
+    boton?.contenedor.replaceChildren();
+    boton = undefined;
+  }
+
+  function despertar(): void {
+    for (const listo of esperando) listo();
+  }
+
+  function esperar(hora: number, senal: AbortSignal = vida.signal, compartida = false): Promise<void> {
+    if (senal.aborted) return Promise.resolve();
+    return new Promise((resolver) => {
+      const listo = () => {
+        cancelar();
+        esperando.delete(listo);
+        senal.removeEventListener('abort', listo);
+        resolver();
+      };
+      const cancelar = programar(hora, listo);
+      senal.addEventListener('abort', listo, { once: true });
+      if (compartida) esperando.add(listo);
+    });
+  }
+
+  function agendar(hora: number, propia = true): void {
+    cancelarAlarma?.();
+    // El primer turno es de quien obtuvo el resultado anterior. Si ya no está,
+    // las demás pestañas pueden tomar el turno sin depender de ella.
+    proxima = hora && !propia ? hora + esperaPar : hora;
+    cancelarAlarma = proxima && !vida.signal.aborted && !cierre && !invalidada
+      ? programar(proxima, () => { void renovar(); }) : undefined;
+  }
+
+  function aplicar(aviso: Aviso, propio: boolean): void {
+    const definitivo = aviso.tipo === 'cerrado' || aviso.tipo === 'invalida';
+    if (vida.signal.aborted || (!propio && cierre && !definitivo)) return;
+    if (!propio && (aviso.momento < ultimoAviso || (!definitivo && aviso.momento === ultimoAviso))) return;
+    if (!propio && !definitivo && aviso.momento <= ultimoCierre) return;
+    if (invalidada && (aviso.tipo === 'renovado' || aviso.tipo === 'esperar')) return;
+    ultimoAviso = aviso.momento;
+    resultadoPropio = propio && !definitivo ? aviso : undefined;
+    revision++;
+    despertar();
+    if (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso') {
+      const primera = !actual;
+      actual = aviso.valor;
+      invalidada = false;
+      demora = 1000;
+      agendar(aviso.renovarEn, propio);
+      if (primera) emitir(entradas, actual.pase);
+    } else if (aviso.tipo === 'esperar') {
+      demora = aviso.demora;
+      agendar(aviso.desde, propio);
+    } else {
+      const estaba = !!actual;
+      ultimoCierre = aviso.momento;
+      if (aviso.tipo === 'cerrado') {
+        epoca++;
+        quitarBoton();
+      }
+      actual = undefined;
+      invalidada = true;
+      agendar(0);
+      if (!propio) confirmarCierre?.();
+      if (estaba) emitir(salidas);
+    }
+  }
+
+  function enviar(mensaje: Mensaje): boolean {
+    if (!canal) return false;
+    try { canal.postMessage(mensaje); return true; } catch { return false; }
+  }
+
+  if (canal) canal.onmessage = ({ data }) => {
+    const { tipo, id, arranque, aviso: dato } = campos(data);
+    if (tipo === 'consultar') {
+      if (typeof id === 'string' && typeof arranque === 'boolean' && !cierre
+        && resultadoPropio && reutilizable(resultadoPropio, arranque)) {
+        enviar({ tipo: 'resultado', id, aviso: resultadoPropio });
+      }
+    } else if (tipo === 'resultado') {
+      if (!consulta || id !== consulta.id) return;
+      const aviso = leerAviso(dato);
+      if (aviso && reutilizable(aviso, consulta.arranque)) aplicar(aviso, false);
+    } else {
+      const aviso = leerAviso(data);
+      if (aviso && (aviso.tipo === 'cerrado' || aviso.tipo === 'invalida' || reutilizable(aviso, !actual))) {
+        aplicar(aviso, false);
+      }
+    }
+  };
+
+  function publicar(aviso: Aviso): void {
+    enviar(aviso);
+    aplicar(aviso, true);
+  }
+
+  async function consultarPar(arranque: boolean, vigente: () => boolean): Promise<void> {
+    if (!canal) return;
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    consulta = { id, arranque };
+    // El lock puede estar libre aunque el aviso anterior siga en cola. Preguntar
+    // bajo el lock impide que otro pedido se adelante durante la consulta.
+    if (enviar({ tipo: 'consultar', id, arranque }) && vigente()) {
+      await esperar(Date.now() + esperaConsulta, vida.signal, true);
+    }
+    consulta = undefined;
+  }
+
+  async function pedir<T>(ruta: string, cuerpo: object, leer: (dato: unknown, status: number) => T | undefined): Promise<Respuesta<T>> {
+    try {
+      const r = await fetch(`${prefijo}/${ruta}`, {
+        method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1' },
+        body: JSON.stringify(cuerpo), signal: vida.signal,
+      });
+      if (r.status === 429 || r.status >= 500) return { tipo: 'reintentar', desde: fechaReintento(r.headers.get('Retry-After')) };
+      const dato: unknown = r.status === 204 ? undefined : await r.json().catch(() => undefined);
+      if (r.status === 401 && campos(dato).motivo === 'sesion-invalida') return { tipo: 'invalida' };
+      if (!r.ok) return { tipo: 'rechazada' };
+      const valor = leer(dato, r.status);
+      return valor === undefined ? { tipo: 'reintentar', desde: 0 } : { tipo: 'ok', valor };
+    } catch {
+      return { tipo: 'reintentar', desde: 0 };
+    }
+  }
+
+  // La cola local conserva el orden de las respuestas Set-Cookie inclusive sin Web Locks.
+  function encolar<T>(tarea: () => Promise<T>): Promise<T> {
+    const siguiente = cola.then(tarea);
+    cola = siguiente.then(() => undefined, () => undefined);
+    return siguiente;
+  }
+
+  async function conCandado(tarea: () => Promise<void>, vigente: () => boolean): Promise<void> {
+    while (vigente()) {
+      if (!canal) return tarea();
+      let entro = false;
+      try {
+        await locks.request(nombre, { ifAvailable: true }, async (lock) => {
+          if (!lock) return;
+          entro = true;
+          if (vigente()) await tarea();
+        });
+      } catch (error) {
+        if (entro) throw error;
+        if (!vigente()) return;
+        canal?.close();
+        canal = undefined;
+        despertar();
+        continue;
+      }
+      if (entro || !vigente()) return;
+      // Esperar el mensaje, no solo la liberación del lock: son colas de tareas distintas.
+      await esperar(Date.now() + esperaPar, vida.signal, true);
+    }
+  }
+
+  function renovar(): Promise<string | null> {
+    if (vida.signal.aborted || cierre || invalidada) return Promise.resolve(obtenerPase());
+    if (renovacion) return renovacion;
+    if (Date.now() < proxima) return Promise.resolve(obtenerPase());
+    const era = epoca;
+    const vio = revision;
+    const arranque = !actual;
+    const vigente = () => !vida.signal.aborted && !cierre && !invalidada && epoca === era;
+    const turno = () => vigente() && revision === vio;
+    renovacion = encolar(async () => {
+      await conCandado(async () => {
+        await consultarPar(arranque, turno);
+        if (!turno()) return;
+        const r = await pedir('renovar', {}, leerPase);
+        if (!vigente()) return;
+        const horaAviso = momento();
+        if (r.tipo === 'ok') publicar(avisoPase('renovado', r.valor));
+        else if (r.tipo === 'invalida') publicar({ tipo: 'invalida', momento: horaAviso });
+        else publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
+      }, turno);
+      return obtenerPase();
+    }).finally(() => { renovacion = undefined; });
+    return renovacion;
+  }
+
+  async function reintentar<T>(pedido: () => Promise<Respuesta<T>>, vigente: () => boolean,
+    senal: AbortSignal, hasta = Infinity): Promise<Respuesta<T>> {
+    let pausa = 1000;
+    while (vigente()) {
+      const r = await pedido();
+      if (r.tipo !== 'reintentar' || !vigente()) return r;
+      const hora = fechaProxima(r.desde, pausa);
+      if (hora >= hasta) return { tipo: 'rechazada' };
+      pausa = Math.min(30_000, pausa * 2);
+      await esperar(hora, senal);
+      if (Date.now() >= hasta) break;
+    }
+    return { tipo: 'rechazada' };
+  }
+
+  async function mostrarBoton(contenedor: HTMLElement): Promise<void> {
+    if (vida.signal.aborted) throw vida.signal.reason;
+    if (cierre) throw new Error('Se está cerrando la sesión.');
+    quitarBoton();
+    const agente = navigator.userAgent;
+    if (/Instagram|FBAN|FBAV|FB_IAB|FB4A|TikTok|musical[_.]?ly|BytedanceWebview|com\.ss\.android\.ugc\.trill/i.test(agente)) {
+      contenedor.textContent = textoNavegador;
+      throw new Error(textoNavegador);
+    }
+    const modo = opciones.modo ?? (/iPhone/i.test(agente) ? 'redireccion' : 'ventana');
+    const control = new AbortController();
+    boton = { contenedor, control };
+    const vigente = () => !control.signal.aborted;
+    const gis = await mientrasVivo(cargarGIS(), control.signal);
+    const r = await reintentar(() => pedir('nonce', { modo }, (dato) => {
+      const { nonce } = campos(dato);
+      return typeof nonce === 'string' && nonce ? nonce : undefined;
+    }), vigente, control.signal);
+    if (!vigente()) throw control.signal.reason;
+    if (r.tipo !== 'ok') throw new Error('No se pudo preparar el ingreso con Google.');
+    const config = { client_id: opciones.clienteGoogle, nonce: r.valor, auto_select: false } as const;
+    if (modo === 'redireccion') gis.initialize({ ...config, ux_mode: 'redirect', login_uri: `${prefijo}/redireccion` });
+    else {
+      const vence = Date.now() + vigenciaNonce;
+      let usado = false;
+      gis.initialize({ ...config, ux_mode: 'popup', callback: async ({ credential }) => {
+        if (usado || !vigente() || typeof credential !== 'string' || !credential) return;
+        usado = true;
+        const resultado = await reintentar(async () => {
+          let intento: Respuesta<Pase> = { tipo: 'rechazada' };
+          const habilitado = () => vigente() && Date.now() < vence;
+          await encolar(() => conCandado(async () => {
+            intento = await pedir('ventana', { credential }, leerPase);
+            if (!vigente()) return;
+            if (intento.tipo === 'ok') publicar(avisoPase('ingreso', intento.valor));
+            else if (intento.tipo === 'invalida') publicar({ tipo: 'invalida', momento: momento() });
+          }, habilitado));
+          return intento;
+        }, vigente, control.signal, vence);
+        if (vigente()) contenedor.textContent = resultado.tipo === 'ok' ? '' : 'No se pudo entrar con Google. Volvé a mostrar el botón.';
+      } });
+    }
+    gis.renderButton(contenedor, { type: 'standard' });
+  }
+
+  function cerrar(): Promise<void> {
+    if (cierre) return cierre;
+    if (vida.signal.aborted) return Promise.reject(vida.signal.reason);
+    quitarBoton();
+    epoca++;
+    despertar();
+    cancelarAlarma?.();
+    const control = new AbortController();
+    const terminar = () => control.abort();
+    confirmarCierre = terminar;
+    vida.signal.addEventListener('abort', terminar, { once: true });
+    const vigente = () => !control.signal.aborted;
+    cierre = reintentar(async () => {
+      let resultado: Respuesta<true> = { tipo: 'rechazada' };
+      await encolar(() => conCandado(async () => {
+        resultado = await pedir('cerrar', {}, (_, status) => status === 204 ? true : undefined);
+        if (vigente() && (resultado.tipo === 'ok' || resultado.tipo === 'invalida')) {
+          publicar({ tipo: 'cerrado', momento: momento() });
+        }
+      }, vigente));
+      return resultado;
+    }, vigente, control.signal).then((r) => {
+      if (vida.signal.aborted) throw vida.signal.reason;
+      if (vigente() && r.tipo === 'rechazada') throw new Error('No se pudo cerrar la sesión.');
+    }).finally(() => {
+      vida.signal.removeEventListener('abort', terminar);
+      confirmarCierre = undefined;
+      cierre = undefined;
+      if (!invalidada && proxima) agendar(proxima);
+    });
+    return cierre;
+  }
+
+  function disponer(): void {
+    if (vida.signal.aborted) return;
+    vida.abort();
+    quitarBoton();
+    cancelarAlarma?.();
+    canal?.close();
+    canal = undefined;
+    resultadoPropio = undefined;
+    actual = undefined;
+    entradas.clear();
+    salidas.clear();
+  }
+
+  return {
+    mostrarBoton, iniciar: renovar, obtenerPase,
+    alEntrar: (fn) => vida.signal.aborted ? () => {} : suscribir(entradas, fn),
+    alSalir: (fn) => vida.signal.aborted ? () => {} : suscribir(salidas, fn),
+    cerrar, disponer,
+  };
+}
