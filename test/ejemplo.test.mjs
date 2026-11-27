@@ -183,7 +183,8 @@ function simularPagina(t, agente, modo, paseGuardado = false) {
     head: { append(guion) { guiones.push(guion); globalThis.window.google = google; guion.onload(); } },
   };
   const vence = Math.floor(Date.now() / 1000) + 900;
-  const pase = 'pase-falso';
+  const familia = Buffer.alloc(16, 1).toString('base64url');
+  const pase = `eyJhbGciOiJFZERTQSJ9.${Buffer.from(JSON.stringify({ familia })).toString('base64url')}.firma`;
   async function pedir(url, opciones) {
     peticiones.push({ url, opciones });
     switch (url) {
@@ -193,7 +194,9 @@ function simularPagina(t, agente, modo, paseGuardado = false) {
       case `${origen}/ingreso/nonce`: return Response.json({ nonce: 'nonce-falso' });
       case `${origen}/ingreso/ventana`: return Response.json({ pase, vence });
       case '/ingreso/quien-soy': return Response.json({ usuario: 'persona-suti', vence, via: 'google' });
-      case `${origen}/ingreso/cerrar`: return new Response(null, { status: 204 });
+      case `${origen}/ingreso/cerrar`: return opciones.body === JSON.stringify({ pase })
+        ? Response.json({ estado: 'cerrado', familia })
+        : Response.json({ motivo: 'cierre-no-confirmado' }, { status: 401 });
       default: assert.fail(`Ruta inesperada ${url}`);
     }
   }
@@ -206,12 +209,12 @@ function simularPagina(t, agente, modo, paseGuardado = false) {
       else Reflect.deleteProperty(globalThis, clave);
     });
   }
-  return { elementos, peticiones, guiones, botones, gis: () => gis };
+  return { elementos, peticiones, guiones, botones, gis: () => gis, pase };
 }
 
 test('la página monta el botón GIS oficial a pedido y manda el comprobante de ventana como JSON', async (t) => {
   const { montarPagina } = await import('../ejemplo/pagina.mjs');
-  const { elementos, peticiones, guiones, botones, gis } = simularPagina(t, 'Chrome');
+  const { elementos, peticiones, guiones, botones, gis, pase } = simularPagina(t, 'Chrome');
   const ingreso = await montarPagina();
   t.after(() => ingreso.disponer());
   assert.equal(elementos.estado.textContent, 'Sin sesión.');
@@ -231,9 +234,11 @@ test('la página monta el botón GIS oficial a pedido y manda el comprobante de 
   assert.equal(elementos.estado.textContent, 'Sesión abierta.');
   await elementos.consultar.click();
   assert.equal(peticiones.at(-1).url, '/ingreso/quien-soy');
-  assert.equal(peticiones.at(-1).opciones.headers.Authorization, 'Bearer pase-falso');
+  assert.equal(peticiones.at(-1).opciones.headers.Authorization, `Bearer ${pase}`);
   assert.equal(elementos.resultado.textContent, 'Usuario: persona-suti');
   await elementos.cerrar.click();
+  assert.equal(peticiones.at(-1).url, `${origen}/ingreso/cerrar`);
+  assert.equal(peticiones.at(-1).opciones.body, JSON.stringify({ pase }));
   assert.equal(elementos.estado.textContent, 'Sin sesión.');
   assert.equal(elementos.resultado.textContent, '');
 });
