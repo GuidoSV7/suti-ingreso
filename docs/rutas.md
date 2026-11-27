@@ -1,9 +1,9 @@
 # Montar las rutas de ingreso
 
-El punto de entrada HTTP es `crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promise<Response>`, exportado por `@suti/ingreso/dist/rutas.js` (`dist/rutas.js` en este repo después de compilar). Creá un manejador por instancia y reutilizalo entre pedidos, no uno por pedido.
+El punto de entrada HTTP es `crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promise<Response>`, exportado por `@suti/ingreso/servidor` (`dist/rutas.js` en este repo después de compilar). Si querés conectar Google y sesiones con la configuración estándar sin ensamblar las dependencias a mano, usá `crearServidorIngreso`. Creá un manejador por instancia y reutilizalo entre pedidos, no uno por pedido.
 
 ```ts
-import { crearRutas } from '@suti/ingreso/dist/rutas.js';
+import { crearRutas } from '@suti/ingreso/servidor';
 
 const atenderIngreso = crearRutas({
   origenes: ['https://app.example'], // orígenes exactos, sin barra final
