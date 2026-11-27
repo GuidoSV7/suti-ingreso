@@ -12,7 +12,8 @@ export default {
   async test() {
     const origen = 'https://evento.example';
     const cliente = 'worker-falso.apps.googleusercontent.com';
-    const ahora = () => 1_800_000_000_000;
+    let instante = 1_800_000_000_000;
+    const ahora = () => instante;
     const google = await crypto.subtle.generateKey({
       name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: 'SHA-256',
     }, true, ['sign', 'verify']);
@@ -69,5 +70,13 @@ export default {
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));
     const offline = await crearVerificadorPases(await jwks.json(), ahora);
     exigir((await offline(pase)).ok, 'Pase no verificable en workerd');
+    instante += 900_000;
+    exigir((await offline(pase)).motivo === 'vencido', 'El pase vencido sigue autenticando');
+    const { familia } = JSON.parse(atob(pase.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
+    const cerrar = await post('cerrar', { pase });
+    exigir(cerrar.status === 200 && cerrar.headers.getSetCookie().length === 0, 'El cierre expirado no es seguro');
+    exigir(await cerrar.text() === JSON.stringify({ estado: 'cerrado', familia }), 'Familia cerrada incorrecta');
+    const muerta = await post('renovar', {}, renovada.headers.getSetCookie()[0].split(';', 1)[0]);
+    exigir(muerta.status === 401 && muerta.headers.getSetCookie().length === 0, 'La cookie revocada no quedó inerte');
   },
 };

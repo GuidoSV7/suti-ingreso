@@ -47,35 +47,54 @@ export function serializarExtra(extra: DatosExtra): string {
   return json;
 }
 
-function verificarConLlaves(llaves: ReadonlyMap<string, CryptoKey>, reloj: () => number): VerificarPase {
-  return async (pase) => {
+type PaseComprobado = Extract<VerificacionPase, { ok: false }> | (
+  Extract<VerificacionPase, { ok: true }> & { familia: string; emitido: number; ahora: number }
+);
+
+function leerJson(bytes: Uint8Array): unknown {
+  try { return JSON.parse(deUtf8(bytes)); }
+  catch { return undefined; }
+}
+
+function verificarConLlaves(llaves: ReadonlyMap<string, CryptoKey>, reloj: () => number) {
+  async function comprobar(pase: string): Promise<PaseComprobado> {
+    if (typeof pase !== 'string') return { ok: false, motivo: 'formato' };
+    const partes = pase.split('.');
+    if (partes.length !== 3) return { ok: false, motivo: 'formato' };
+    const [cabecera, cuerpo] = partes;
+    const [encabezado, datos, firma] = partes.map(deBase64url);
+    if (!encabezado || !datos || firma?.length !== 64) return { ok: false, motivo: 'formato' };
+    const header = leerJson(encabezado);
+    if (!objeto(header) || header.typ !== 'JWT' || 'crit' in header || 'b64' in header) return { ok: false, motivo: 'formato' };
+    if (header.alg !== 'EdDSA') return { ok: false, motivo: 'algoritmo' };
+    const llave = kidValido(header.kid) ? llaves.get(header.kid) : undefined;
+    if (!llave) return { ok: false, motivo: 'llave' };
+    if (!await crypto.subtle.verify('Ed25519', llave, firma, utf8(`${cabecera}.${cuerpo}`))) return { ok: false, motivo: 'firma' };
+    const payload = leerJson(datos);
+    if (payload === undefined) return { ok: false, motivo: 'formato' };
+    if (!objeto(payload)) return { ok: false, motivo: 'contenido' };
+    const { sub, via, iat, exp, familia, extra } = payload;
+    const ahora = instante(reloj);
+    const emitido = typeof iat === 'number' ? iat * 1000 : NaN;
+    if (typeof sub !== 'string' || !sub || typeof familia !== 'string' || !familia || via !== 'google'
+      || typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat < 0 || emitido - ahora > 30_000
+      || typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp !== iat + PLAZO_PASE_SEG
+      || !objeto(extra)) return { ok: false, motivo: 'contenido' };
+    return { ok: true, usuario: sub, vence: exp, via, extra: extra as DatosExtra, familia, emitido, ahora };
+  }
+
+  const verificar: VerificarPase = async (pase) => {
     try {
-      const partes = pase.split('.');
-      if (partes.length !== 3) return { ok: false, motivo: 'formato' };
-      const [cabecera, cuerpo, prueba] = partes;
-      const [encabezado, datos, firma] = partes.map(deBase64url);
-      if (!encabezado || !datos || firma?.length !== 64) return { ok: false, motivo: 'formato' };
-      const header: unknown = JSON.parse(deUtf8(encabezado));
-      if (!objeto(header) || header.typ !== 'JWT' || 'crit' in header || 'b64' in header) return { ok: false, motivo: 'formato' };
-      if (header.alg !== 'EdDSA') return { ok: false, motivo: 'algoritmo' };
-      const llave = kidValido(header.kid) ? llaves.get(header.kid) : undefined;
-      if (!llave) return { ok: false, motivo: 'llave' };
-      if (!await crypto.subtle.verify('Ed25519', llave, firma, utf8(`${cabecera}.${cuerpo}`))) return { ok: false, motivo: 'firma' };
-      const payload: unknown = JSON.parse(deUtf8(datos));
-      if (!objeto(payload)) return { ok: false, motivo: 'contenido' };
-      const { sub, via, iat, exp, familia, extra } = payload;
-      const ahoraMs = instante(reloj);
-      const ahora = Math.floor(ahoraMs / 1000);
-      if (typeof sub !== 'string' || !sub || typeof familia !== 'string' || !familia || via !== 'google'
-        || typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat < 0 || iat * 1000 - ahoraMs > 30_000
-        || typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp !== iat + PLAZO_PASE_SEG
-        || !objeto(extra)) return { ok: false, motivo: 'contenido' };
-      if (ahora >= exp) return { ok: false, motivo: 'vencido' };
-      return { ok: true, usuario: sub, vence: exp, via, extra: extra as DatosExtra };
+      const comprobado = await comprobar(pase);
+      if (!comprobado.ok) return comprobado;
+      const { usuario, vence, via, extra, ahora } = comprobado;
+      if (Math.floor(ahora / 1000) >= vence) return { ok: false, motivo: 'vencido' };
+      return { ok: true, usuario, vence, via, extra };
     } catch {
       return { ok: false, motivo: 'formato' };
     }
   };
+  return { verificar, verificarParaCierre: comprobar };
 }
 
 /** Importa una instantánea del JWKS; el verificador resultante no usa red ni almacén. */
@@ -89,7 +108,7 @@ export async function crearVerificadorPases(jwks: Jwks, reloj: () => number = Da
     if (llaves.has(jwk.kid)) throw new TypeError('kid repetido');
     llaves.set(jwk.kid, await crypto.subtle.importKey('jwk', jwk, 'Ed25519', false, ['verify']));
   }
-  return verificarConLlaves(llaves, reloj);
+  return verificarConLlaves(llaves, reloj).verificar;
 }
 
 export async function prepararFirma(activa: LlaveFirma, anteriores: readonly LlaveAnterior[], reloj: () => number) {
@@ -117,7 +136,7 @@ export async function prepararFirma(activa: LlaveFirma, anteriores: readonly Lla
     llaves.set(kid, publica);
     jwks.push({ kty: 'OKP', crv: 'Ed25519', kid, alg: 'EdDSA', use: 'sig', x });
   }
-  return { jwks, privadas, verificar: verificarConLlaves(llaves, reloj) };
+  return { jwks, privadas, ...verificarConLlaves(llaves, reloj) };
 }
 
 export async function emitirPase(datos: DatosRenovacion, privada: CryptoKey) {

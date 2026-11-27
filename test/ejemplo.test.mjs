@@ -152,11 +152,10 @@ test('la vuelta GIS comprueba CSRF y recupera la misma identidad que la ventana,
   assert.ok(!Object.hasOwn(keys[0], 'd'));
 
   const cerrada = await post(pedir, 'cerrar', {}, cookie(renovado, nombreRenovacion));
-  assert.equal(cerrada.status, 204);
-  assert.equal(await cerrada.text(), '');
-  assert.deepEqual(cerrada.headers.getSetCookie(), [
-    `${nombreRenovacion}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`,
-  ]);
+  assert.equal(cerrada.status, 200);
+  const { familia } = JSON.parse(Buffer.from(paseRedireccion.pase.split('.')[1], 'base64url'));
+  assert.deepEqual(await cerrada.json(), { estado: 'cerrado', familia });
+  assert.deepEqual(cerrada.headers.getSetCookie(), []);
   const invalida = await post(pedir, 'renovar', {}, cookie(renovado, nombreRenovacion));
   assert.equal(invalida.status, 401);
   assert.deepEqual(invalida.headers.getSetCookie(), []);

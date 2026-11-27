@@ -90,6 +90,30 @@ test('R3-001: con lecturas BigInt se respeta la gracia y renovar tras cerrar dev
   assert.deepEqual(await sesiones.renovar(otra.secreto), nueva);
 });
 
+test('SQLite confirma atómicamente solo la familia conocida, del usuario y dentro de ambos plazos', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { almacen } = sqlite.abrir({ bigint: true });
+  const { almacen: otra } = sqlite.abrir();
+  const reloj = () => 1_800_000_000_000;
+  const vence = reloj() + 1;
+  almacen.guardarPersona({ usuario: 'u', huellaSub: 's' });
+  almacen.crearFamilia({ familia: 'f', usuario: 'u', extra: '{}', vence }, 'h');
+  almacen.crearFamilia({ familia: 'v', usuario: 'u', extra: '{}', vence: reloj() }, 'caducada');
+  const cierre = { familia: 'f', usuario: 'u', hasta: vence };
+  assert.equal(otra.confirmarCierre({ ...cierre, familia: 'desconocida' }, reloj), null);
+  assert.equal(otra.confirmarCierre({ ...cierre, familia: 'v' }, reloj), null);
+  assert.equal(otra.confirmarCierre({ huella: 'caducada' }, reloj), null);
+  assert.equal(otra.confirmarCierre({ ...cierre, usuario: 'ajeno' }, reloj), null);
+  assert.equal(otra.confirmarCierre({ ...cierre, hasta: reloj() }, reloj), null);
+  assert.equal(almacen.rotar('h', 'nueva', reloj, 'k').familia, 'f');
+  assert.equal(almacen.confirmarCierre(cierre, reloj), 'f');
+  assert.equal(otra.confirmarCierre({ huella: 'h' }, reloj), 'f');
+  assert.equal(otra.rotar('nueva', 'siguiente', reloj, 'k'), null);
+  otra.borrarPersona('u');
+  assert.equal(almacen.confirmarCierre(cierre, reloj), null);
+});
+
 test('el adaptador impone unicidad y revierte la transacción si el sucesor colisiona; purga solo vencidas', async (t) => {
   const sqlite = await preparar(t);
   if (!sqlite) return;

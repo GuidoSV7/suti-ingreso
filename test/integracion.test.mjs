@@ -26,9 +26,11 @@ function configuracion(relojSesion) {
   };
 }
 
-function entorno(relojSesion, cambios) {
+function entorno(relojSesion, cambios, almacen) {
   instante = 1_800_000_000_000;
-  const { atender, sesiones } = crearServidorIngreso({ ...configuracion(relojSesion), ...cambios });
+  const config = configuracion(relojSesion);
+  if (almacen) config.sesion.almacen = almacen;
+  const { atender, sesiones } = crearServidorIngreso({ ...config, ...cambios });
   const pedido = (ruta, init) => atender(new Request(`${origen}${ruta}`, init));
   const post = (ruta, datos, cookie) => pedido(`/ingreso/${ruta}`, {
     method: 'POST', body: JSON.stringify(datos), headers: {
@@ -123,13 +125,110 @@ test('ventana y formulario consumen un desafío ligado y comparten identidad, pa
     assert.deepEqual(await respuesta.json(), { motivo: 'sesion-invalida' });
   }
   const cerrar = await e.post('cerrar', {}, parCookie(ventana));
-  assert.equal(cerrar.status, 204);
-  assert.match(cerrar.headers.getSetCookie()[0], /Max-Age=0/);
+  await resultadoCierre(cerrar, 200, familia(pase));
   assert.equal((await e.post('renovar', {}, parCookie(ventana))).status, 401);
   const quien = await e.pedido('/ingreso/quien-soy', { headers: { Authorization: `Bearer ${pase}` } });
   assert.equal(quien.status, 200);
   const { ok, ...identidad } = personaVentana;
   assert.deepEqual(await quien.json(), identidad);
+});
+
+const familia = (pase) => JSON.parse(Buffer.from(pase.split('.')[1], 'base64url')).familia;
+
+async function resultadoCierre(res, status, id) {
+  assert.equal(res.status, status);
+  assert.equal(await res.text(), JSON.stringify(id ? { estado: 'cerrado', familia: id } : { motivo: 'cierre-no-confirmado' }));
+  assert.deepEqual(res.headers.getSetCookie(), []);
+}
+
+async function entrarEnVentana(e) {
+  const reto = await e.desafio('ventana');
+  const credential = await google.comprobante({ cuerpo: { nonce: reto.nonce } });
+  const res = await e.post('ventana', { credential }, reto.cookie);
+  assert.equal(res.status, 200);
+  return { ...(await res.json()), cookie: parCookie(res) };
+}
+
+test('A cierra, B entra por redirección firmada, y ni el reintento de A ni su respuesta demorada pisan a B', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const cierre = { pase: a.pase };
+  const realizada = await e.post('cerrar', cierre, a.cookie);
+  let entregar;
+  const demorada = new Promise((resolve) => { entregar = () => resolve(realizada); });
+
+  const reto = await e.desafio('redireccion');
+  const cred = await google.comprobante({ cuerpo: { nonce: reto.nonce } });
+  const vuelta = await e.form(cred, `${reto.cookie}; ${a.cookie}; g_csrf_token=doble-envio`);
+  assert.equal(vuelta.status, 303);
+  assert.equal(vuelta.headers.get('Location'), '/');
+  const cookieB = parCookie(vuelta);
+  assert.notEqual(cookieB, a.cookie);
+  await resultadoCierre(await e.post('cerrar', cierre, cookieB), 200, familia(a.pase));
+  entregar();
+  await resultadoCierre(await demorada, 200, familia(a.pase));
+
+  const muerta = await e.post('renovar', {}, a.cookie);
+  assert.equal(muerta.status, 401);
+  assert.equal(await muerta.text(), '{"motivo":"sesion-invalida"}');
+  assert.deepEqual(muerta.headers.getSetCookie(), []);
+  const viva = await e.post('renovar', {}, cookieB);
+  assert.equal(viva.status, 200);
+  assert.notEqual(familia((await viva.json()).pase), familia(a.pase));
+});
+
+test('un pase expirado solo cierra antes de iat + 30 días, aunque otro giro extienda la familia', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const b = await entrarEnVentana(e);
+  const inicio = instante;
+  instante += 900_000;
+  assert.deepEqual(await e.sesiones.verificar(a.pase), { ok: false, motivo: 'vencido' });
+  const quien = await e.pedido('/ingreso/quien-soy', { headers: { Authorization: `Bearer ${a.pase}` } });
+  assert.equal(quien.status, 401);
+  assert.equal(await quien.text(), '{"motivo":"sesion-invalida"}');
+  for (const sesion of [a, b]) {
+    const giro = await e.post('renovar', {}, sesion.cookie);
+    assert.equal(giro.status, 200);
+    sesion.cookie = parCookie(giro);
+  }
+  instante = inicio + 30 * 86_400_000 - 1;
+  await resultadoCierre(await e.post('cerrar', { pase: a.pase }), 200, familia(a.pase));
+  instante++;
+  await resultadoCierre(await e.post('cerrar', { pase: b.pase }, b.cookie), 401);
+  const viva = await e.post('renovar', {}, b.cookie);
+  assert.equal(viva.status, 200);
+  const { pase } = await viva.json();
+  assert.equal(familia(pase), familia(b.pase));
+  await resultadoCierre(await e.post('cerrar', { pase }), 200, familia(b.pase));
+});
+
+test('un pase inválido o un almacén caído nunca recurre a la cookie legítima', async () => {
+  const memoria = crearAlmacenMemoria();
+  let disponible = false;
+  const e = entorno(undefined, {}, {
+    ...memoria,
+    async confirmarCierre(...args) {
+      if (!disponible) throw new Error('falla local simulada');
+      return memoria.confirmarCierre(...args);
+    },
+  });
+  const { pase, cookie } = await entrarEnVentana(e);
+  const partes = pase.split('.');
+  partes[2] = (partes[2][0] === 'A' ? 'B' : 'A') + partes[2].slice(1);
+  for (const datos of [{ pase: partes.join('.') }, { pase: '' }, { pase: 'malformado' }]) {
+    await resultadoCierre(await e.post('cerrar', datos, cookie), 401);
+  }
+  for (const datos of [{ pase: null }, { pase: 1 }]) await resultadoCierre(await e.post('cerrar', datos, cookie), 400);
+  for (const datos of [{ pase }, {}]) await resultadoCierre(await e.post('cerrar', datos, cookie), 503);
+  const viva = await e.post('renovar', {}, cookie);
+  assert.equal(viva.status, 200);
+  disponible = true;
+  const actual = parCookie(viva);
+  for (const recibida of [cookie, actual]) {
+    await resultadoCierre(await e.post('cerrar', {}, recibida), 200, familia(pase));
+  }
+  await resultadoCierre(await e.post('cerrar', {}, `__Host-suti-renovacion=${'A'.repeat(43)}`), 401);
 });
 
 test('entran 150 personas distintas en 298 segundos desde la misma conexión que manda firmas falsas', async () => {

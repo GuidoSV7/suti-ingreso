@@ -1,4 +1,4 @@
-import { datosRenovacion, decidirRenovacion, PLAZO_RENOVACION_MS } from './almacen.js';
+import { datosRenovacion, decidirRenovacion, familiaCerrable, PLAZO_RENOVACION_MS } from './almacen.js';
 import type { AlmacenSesion, FamiliaNueva } from './almacen.js';
 
 type ParametroSQLite = string | number | null;
@@ -13,8 +13,9 @@ export interface ConexionSQLite {
 }
 
 type EnteroSQLite = number | bigint;
-type FilaRenovacion = Omit<FamiliaNueva, 'vence'> & {
-  vence: EnteroSQLite;
+type FilaFamilia = Pick<FamiliaNueva, 'familia' | 'usuario'> & { vence: EnteroSQLite };
+type FilaRenovacion = FilaFamilia & {
+  extra: string;
   revocada: EnteroSQLite;
   retirado: EnteroSQLite | null;
   kid: string | null;
@@ -77,9 +78,10 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
   `);
   const retirar = db.prepare('UPDATE suti_renovaciones SET retirado = ?, kid = ? WHERE huella = ?');
   const extender = db.prepare('UPDATE suti_familias SET vence = ? WHERE familia = ?');
-  const cerrar = db.prepare(`
+  const leerFamilia = db.prepare('SELECT familia, usuario, vence FROM suti_familias WHERE familia = ?');
+  const revocar = db.prepare(`
     UPDATE suti_familias SET revocada = 1
-    WHERE familia = (SELECT familia FROM suti_renovaciones WHERE huella = ?)
+    WHERE familia = COALESCE(?, (SELECT familia FROM suti_renovaciones WHERE huella = ?))
   `);
   const borrar = db.prepare('DELETE FROM suti_personas WHERE usuario = ?');
   const depurar = db.prepare('DELETE FROM suti_familias WHERE vence <= ?');
@@ -111,7 +113,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
         switch (decidirRenovacion(fila, ahora)) {
           case 'rechazar': return null;
           case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
-          case 'revocar': cerrar.run(huella); return null;
+          case 'revocar': revocar.run(fila.familia, null); return null;
           case 'girar':
             retirar.run(ahora, kid, huella);
             insertarHuella.run(siguiente, fila.familia);
@@ -120,7 +122,16 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
         }
       });
     },
-    cerrar(huella) { cerrar.run(huella); },
+    cerrar(huella) { revocar.run(null, huella); },
+    confirmarCierre(objetivo, reloj) {
+      return transaccion(() => {
+        const fila = ('huella' in objetivo
+          ? leerHuella.get(objetivo.huella) : leerFamilia.get(objetivo.familia)) as FilaFamilia | undefined;
+        if (!fila || !familiaCerrable({ usuario: fila.usuario, vence: Number(fila.vence) }, objetivo, reloj())) return null;
+        revocar.run(fila.familia, null);
+        return fila.familia;
+      });
+    },
     borrarPersona(usuario) { borrar.run(usuario); },
     depurar(ahora) { return Number(depurar.run(ahora).changes); },
   };

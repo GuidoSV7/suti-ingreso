@@ -1,5 +1,5 @@
 import { datosRenovacion, PLAZO_RENOVACION_MS } from './almacen.js';
-import type { AlmacenSesion } from './almacen.js';
+import type { AlmacenSesion, ObjetivoCierre } from './almacen.js';
 import {
   aleatorio, base64url, cifrarCorreo, huellaSecreto, huellaSub, importarCorreo, importarHmac,
   instante, leerSecreto, materialClave, secretoSucesor,
@@ -22,11 +22,14 @@ export interface ConfigSesion {
 
 export interface PersonaVerificada { sub: string; correo?: string }
 export interface CredencialesSesion { pase: string; vence: number; secreto: string }
+export type CredencialCierre = { pase: string } | { secreto: string };
 
 export interface Sesiones {
   entrar(persona: PersonaVerificada): Promise<CredencialesSesion>;
   renovar(secreto: string): Promise<CredencialesSesion | null>;
   cerrar(secreto: string): Promise<void>;
+  /** Solo para revocar: devuelve la familia confirmada o null si no es confirmable. */
+  confirmarCierre(credencial: CredencialCierre): Promise<string | null>;
   verificar(pase: string): Promise<VerificacionPase>;
   jwks(): Promise<Jwks>;
   borrarPersona(usuario: string): Promise<void>;
@@ -92,6 +95,21 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
     async cerrar(secreto) {
       const bytes = leerSecreto(secreto);
       if (bytes) await almacen.cerrar(await huellaSecreto(bytes));
+    },
+    async confirmarCierre(credencial) {
+      let objetivo: ObjetivoCierre;
+      if ('pase' in credencial) {
+        if (!credencial.pase) return null;
+        const pase = await (await firmaLista()).verificarParaCierre(credencial.pase);
+        if (!pase.ok) return null;
+        objetivo = { familia: pase.familia, usuario: pase.usuario, hasta: pase.emitido + PLAZO_RENOVACION_MS };
+      } else {
+        const bytes = leerSecreto(credencial.secreto);
+        if (!bytes) return null;
+        objetivo = { huella: await huellaSecreto(bytes) };
+      }
+      if (!almacen.confirmarCierre) throw new Error('El almacén no puede confirmar el cierre');
+      return almacen.confirmarCierre(objetivo, leerReloj);
     },
     async verificar(pase) { return (await firmaLista()).verificar(pase); },
     async jwks() { return { keys: (await firmaLista()).jwks.map((llave) => ({ ...llave })) }; },

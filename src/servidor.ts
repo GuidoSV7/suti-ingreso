@@ -6,9 +6,9 @@ import { crearSesiones, type ConfigSesion } from './sesion.js';
 export { crearVerificadorGoogle, type MotivoGoogle, type ResultadoGoogle } from './google.js';
 export { claveConexionCloudflare, crearClaveConexionXForwardedFor, type ResolverClaveConexion } from './limites.js';
 export { crearRutas, crearAlmacenNoncesMemoria, type AlmacenNonces, type OpcionesRutas } from './rutas.js';
-export { crearAlmacenMemoria, type AlmacenSesion } from './almacen.js';
+export { crearAlmacenMemoria, type AlmacenSesion, type ObjetivoCierre } from './almacen.js';
 export { crearAlmacenSQLite, type ConexionSQLite } from './sqlite.js';
-export { crearSesiones, type ConfigSesion, type Sesiones } from './sesion.js';
+export { crearSesiones, type ConfigSesion, type Sesiones, type CredencialCierre } from './sesion.js';
 export { crearVerificadorPases, type Jwks, type LlaveFirma, type LlaveAnterior, type DatosExtra } from './pase.js';
 
 export interface ConfigServidorIngreso extends Omit<OpcionesRutas, 'validarGoogle' | 'sesiones' | 'claveConexion'> {

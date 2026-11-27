@@ -27,6 +27,8 @@ export interface DatosRenovacion {
   emitido: number;
 }
 
+export type ObjetivoCierre = { huella: string } | { familia: string; usuario: string; hasta: number };
+
 /** Cada operación es atómica, también entre instancias que comparten datos. */
 export interface AlmacenSesion {
   /** Crea por huella única o devuelve el usuario existente; actualiza solo si hay correo cifrado. */
@@ -37,6 +39,8 @@ export interface AlmacenSesion {
   rotar(huella: string, sucesora: string, reloj: () => number, kid: string): Pendiente<DatosRenovacion | null>;
   /** Revoca la familia de cualquier huella conocida, incluso retirada. Es idempotente. */
   cerrar(huella: string): Pendiente<void>;
+  /** Confirma solo una familia vigente, aun si ya fue revocada. Lee el reloj bajo exclusividad. */
+  confirmarCierre?(objetivo: ObjetivoCierre, reloj: () => number): Pendiente<string | null>;
   borrarPersona(usuario: string): Pendiente<void>;
   /** Quita familias vencidas y sus huellas, no las personas. Devuelve cuántas familias quitó. */
   depurar(ahora: number): Pendiente<number>;
@@ -50,6 +54,12 @@ export function decidirRenovacion(
   return ahora - estado.retirado < GRACIA_RENOVACION_MS ? 'repetir' : 'revocar';
 }
 
+export function familiaCerrable(
+  { usuario, vence }: Pick<FamiliaNueva, 'usuario' | 'vence'>, objetivo: ObjetivoCierre, ahora: number,
+): boolean {
+  return ahora < vence && ('huella' in objetivo || usuario === objetivo.usuario && ahora < objetivo.hasta);
+}
+
 export function datosRenovacion({ familia, usuario, extra }: FamiliaNueva, kid: string, emitido: number): DatosRenovacion {
   return { familia, usuario, extra, kid, emitido };
 }
@@ -61,6 +71,11 @@ export function crearAlmacenMemoria(): AlmacenSesion {
   const porSub = new Map<string, string>();
   const familias = new Map<string, Familia>();
   const huellas = new Map<string, Huella>();
+
+  function revocar(familia: Familia): string {
+    familia.revocada = true;
+    return familia.familia;
+  }
 
   function quitarFamilia(familia: Familia) {
     for (const huella of familia.huellas) huellas.delete(huella);
@@ -95,7 +110,7 @@ export function crearAlmacenMemoria(): AlmacenSesion {
       switch (decidirRenovacion({ ...familia, retirado: giro?.emitido ?? null }, ahora)) {
         case 'rechazar': return null;
         case 'repetir': return { ...giro! };
-        case 'revocar': familia.revocada = true; return null;
+        case 'revocar': revocar(familia); return null;
         case 'girar': {
           if (huellas.has(sucesora)) throw new Error('Huella repetida');
           anterior.giro = datosRenovacion(familia, kid, ahora);
@@ -108,7 +123,11 @@ export function crearAlmacenMemoria(): AlmacenSesion {
     },
     cerrar(huella) {
       const registro = huellas.get(huella);
-      if (registro) registro.familia.revocada = true;
+      if (registro) revocar(registro.familia);
+    },
+    confirmarCierre(objetivo, reloj) {
+      const familia = 'huella' in objetivo ? huellas.get(objetivo.huella)?.familia : familias.get(objetivo.familia);
+      return familia && familiaCerrable(familia, objetivo, reloj()) ? revocar(familia) : null;
     },
     borrarPersona(usuario) {
       const persona = personas.get(usuario);

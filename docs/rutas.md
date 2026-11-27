@@ -9,7 +9,7 @@ const atenderIngreso = crearRutas({
   origenes: ['https://app.example'], // orígenes exactos, sin barra final
   paginaRedireccion: '/bienvenida', // ruta fija en el host de la vuelta
   validarGoogle,
-  sesiones: { entrar, renovar, cerrar, verificar, jwks },
+  sesiones: { entrar, renovar, confirmarCierre, verificar, jwks },
   claveConexion: (pedido) => conexionesDelAnfitrion.get(pedido),
 });
 ```
@@ -26,7 +26,7 @@ Las rutas de la tabla usan el prefijo, salvo la raíz de JWKS. Todos los POST ti
 | `POST /ventana` | JSON `{"credential":"…"}` | `200 {pase, vence}`, cookie de renovación y borrado de la cookie del desafío |
 | `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion`, cookie de renovación y borrado de la cookie del desafío |
 | `POST /renovar` | JSON `{}` y cookie de renovación | `200 {pase, vence}` y la nueva cookie de renovación |
-| `POST /cerrar` | JSON `{}` y cookie de renovación | `204`, sin cuerpo, y borrado de la cookie de renovación |
+| `POST /cerrar` | JSON `{"pase":"…"}`; solo con `{}` usa la cookie de renovación recibida | `200 {"estado":"cerrado","familia":"…"}`; no emite cookies |
 | `GET /quien-soy` | `Authorization: Bearer <pase>` | `200 {usuario, vence, via, extra}` (`extra` se omite si no se definió) |
 | `GET /.well-known/jwks.json` | Sin credenciales; también disponible en `/ingreso/.well-known/jwks.json` con el prefijo por defecto | `200` con el JWKS público |
 
@@ -36,12 +36,22 @@ En ambos modos, pasá el `nonce` devuelto a Google antes de iniciar el ingreso. 
 
 La cookie del desafío `__Host-suti-nonce-<nonce>` lleva un valor aleatorio distinto del nonce y vence a los cinco minutos. Este plazo, incluido el del desafío en el almacén, es una decisión explícita del dueño para liberar antes las plazas abandonadas, no un retroceso. Es `HttpOnly; Secure; Path=/`, con `SameSite=Strict` para ventana y `SameSite=None` para permitir que llegue en el POST de navegación desde Google. Cada desafío tiene su propia cookie, de modo que otra pestaña no pisa el desafío pendiente. La cookie `__Host-suti-renovacion` es `HttpOnly; Secure; SameSite=Strict; Path=/`, sin `Domain` y con edad máxima de 30 días. La vuelta de Google debe usar el mismo host de API que emitió la cookie del desafío.
 
-Los errores usan `{motivo}`: JSON o formulario inválido `400 pedido-invalido`, origen/cabecera/CSRF inválidos `403`, tipo no admitido `415 tipo-no-admitido`, cuerpo grande `413 cuerpo-demasiado-grande`, sesión inválida (también cookie ausente o ambigua en renovación o cierre) `401 sesion-invalida`, comprobante inválido `401 comprobante-invalido`, o `429 comprobante-invalido` con `Retry-After`. La indisponibilidad de Google devuelve `503 google-no-disponible`; la de la verificación (también si falla el almacén al consumir un nonce) devuelve `503 verificacion-no-disponible`; otros fallos de infraestructura devuelven `503 servicio-no-disponible`. Los errores no reflejan valores del pedido ni los motivos internos de verificación.
+Los errores usan `{motivo}`: JSON o formulario inválido `400 pedido-invalido`, origen/cabecera/CSRF inválidos `403`, tipo no admitido `415 tipo-no-admitido`, cuerpo grande `413 cuerpo-demasiado-grande`, sesión inválida (también cookie ausente o ambigua en renovación) `401 sesion-invalida`, comprobante inválido `401 comprobante-invalido`, o `429 comprobante-invalido` con `Retry-After`. La indisponibilidad de Google devuelve `503 google-no-disponible`; la de la verificación (también si falla el almacén al consumir un nonce) devuelve `503 verificacion-no-disponible`; otros fallos de infraestructura devuelven `503 servicio-no-disponible`. Los errores no reflejan valores del pedido ni los motivos internos de verificación.
+
+### Cierre ligado a la familia
+
+Mandá el mismo pase en el JSON de cada intento, incluso si ya venció. No se admite `Authorization` en `/cerrar`. Con pase, la ruta nunca usa la cookie para elegir la familia. Con `{}` sin `Authorization`, la única credencial es la cookie que llegó en ese pedido. `cerrado` incluye el identificador confirmado por el servidor, aunque la familia ya estuviera revocada y siga dentro de plazo.
+
+El pase sirve solo para revocar: se exige una firma válida, una familia registrada del usuario firmado y `ahora < min(iat * 1000 + 30 días, vencimiento de renovación registrado)`. La igualdad no se admite en ninguno de los plazos. `iat` está en segundos Unix y se trunca al emitir el pase; el giro puede extender el plazo registrado, nunca la autoridad de un pase anterior. Un pase vencido sigue sin autenticar en `/quien-soy`.
+
+El cierre no confirmado responde `{"motivo":"cierre-no-confirmado"}` sin `familia`: `400` si la forma del pedido no corresponde (por ejemplo, `pase` no es una cadena), `401` si no hay credencial utilizable (incluida una cadena vacía, una firma inválida o una familia no vigente) y `503` si el servidor no puede comprobar el cierre. Los rechazos de método, origen, cabecera propia, tipo o tamaño mantienen sus códigos y motivos de protocolo.
+
+Ninguna respuesta de cierre, ni el `401` al renovar con una cookie revocada, envía `Set-Cookie`. Las cookies de renovación revocadas quedan inertes en el navegador hasta vencer o hasta que un ingreso nuevo las pise. El borrado de la cookie separada del desafío tras ingresar no cambia.
 
 ## Dependencias y almacén de desafíos
 
 - `validarGoogle(comprobante, { consumirNonce })` devuelve `{ok: true, persona: {sub, correo?}}` o `{ok: false, motivo}`. Debe llamar y esperar `consumirNonce(nonce)` **una sola vez, solo después** de verificar la firma y las demás condiciones del comprobante. El manejador no abre una sesión sin un consumo exitoso. Usá `google-no-disponible` para fallas de Google y `verificacion-no-disponible` para fallas de infraestructura de la verificación, no para comprobantes inválidos.
-- `sesiones.entrar(persona)` y `sesiones.renovar(secreto)` entregan `{pase, vence, secreto}` (`vence` conserva las unidades del servicio de sesión); `renovar` devuelve `null` para una sesión inválida. `sesiones.cerrar(secreto)` anula la familia; la ruta espera a que termine antes de borrar la cookie. `sesiones.verificar(pase)` devuelve `{ok: true, usuario, vence, via: 'google', extra?}` o `{ok: false, motivo}`. `sesiones.jwks()` debe devolver solo el JWKS público, sin material privado. Estos métodos pueden ser sincrónicos o asíncronos.
+- `sesiones.entrar(persona)` y `sesiones.renovar(secreto)` entregan `{pase, vence, secreto}` (`vence` conserva las unidades del servicio de sesión); `renovar` devuelve `null` para una sesión inválida. `sesiones.confirmarCierre({pase} | {secreto})` devuelve la familia revocada o `null` si no se puede confirmar con esa credencial; una falla de infraestructura se lanza. Si una implementación existente solo ofrece `cerrar(secreto)`, la ruta no lo llama ni confirma el cierre: debe incorporar `confirmarCierre`. `sesiones.verificar(pase)` devuelve `{ok: true, usuario, vence, via: 'google', extra?}` o `{ok: false, motivo}`. `sesiones.jwks()` debe devolver solo el JWKS público, sin material privado. Estos métodos pueden ser sincrónicos o asíncronos.
 - `almacenNonces` es opcional. El almacén predeterminado vive en memoria, tiene capacidad para 16.384 desafíos en total y admite hasta 512 pendientes por clave de conexión. Consumir un desafío o alcanzar su vencimiento libera el cupo. Los pedidos que devuelven `''` o `undefined` comparten un único grupo interno `sin-clave`, distinto de cualquier clave real, también con 512 plazas. Si se alcanza un tope, responde `503 servicio-no-disponible` sin emitir cookie ni desalojar desafíos vigentes. Para varias instancias, inyectá un `AlmacenNonces` compartido: `guardar(nonce, {modo, vinculo, vence}, ahora, conexion?)` inserta sin sobrescribir y devuelve `false` si no insertó; el almacén compartido debe aplicar atómicamente el cupo usando la clave de emisión, aunque la conexión cambie antes del consumo. Tratá `conexion` como una clave interna opaca; llega normalizada y es `undefined` solo si se desactivaron los cupos por conexión. `consumir(nonce, modo, vinculo, ahora)` comprueba existencia, vencimiento, modo y vínculo y borra **en la misma operación atómica**. Devuelve `true` a un solo consumidor; una comparación fallida no debe borrar el desafío vigente. `vence` y `ahora` son milisegundos Unix; el desafío no es válido a partir de `vence`. El almacén debe mantener sincronizado el reloj entre instancias y tratar `vinculo` como secreto efímero.
 
 ## Identificar la conexión

@@ -1,5 +1,6 @@
 import { crearLimiteInvalidos, resolverConexion, type ResolverClaveConexion } from './limites.js';
 import { crearAlmacenNoncesMemoria, type AlmacenNonces, type ModoIngreso } from './nonce.js';
+import type { CredencialCierre } from './sesion.js';
 
 export { crearAlmacenNoncesMemoria, type AlmacenNonces, type DesafioNonce, type ModoIngreso } from './nonce.js';
 
@@ -14,7 +15,9 @@ export type ValidarGoogleRutas = (
 export interface SesionesRutas {
   entrar(persona: PersonaGoogleRutas): Resultado<EmisionRutas>;
   renovar(secreto: string): Resultado<EmisionRutas | null>;
-  cerrar(secreto: string): unknown;
+  /** Método legado: no confirma una familia y la ruta ya no lo llama. */
+  cerrar?(secreto: string): unknown;
+  confirmarCierre?(credencial: CredencialCierre): Resultado<string | null>;
   verificar(pase: string): Resultado<
     { ok: true; usuario: string; vence: number; via: 'google'; extra?: unknown } | { ok: false; motivo: string }
   >;
@@ -260,7 +263,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       if (!mime.test(pedido.headers.get('Content-Type') ?? '')) return fallo(cabeceras, 415, 'tipo-no-admitido');
       const cuerpo = await leerCuerpo(pedido);
       if (cuerpo === 413) return fallo(cabeceras, 413, 'cuerpo-demasiado-grande');
-      const invalido = () => fallo(cabeceras, 400, 'pedido-invalido');
+      const invalido = () => fallo(cabeceras, 400, ruta === 'cerrar' ? 'cierre-no-confirmado' : 'pedido-invalido');
       if (cuerpo === 400) return invalido();
       if (ruta === 'nonce') {
         const modo = unCampoJson(cuerpo, 'modo');
@@ -285,18 +288,30 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         if (formulario.csrf !== leerCookie(pedido, 'g_csrf_token')) return fallo(cabeceras, 403, 'csrf-invalido');
         return await ingreso(pedido, cabeceras, formulario.comprobante, ruta);
       }
+      if (ruta === 'cerrar') {
+        if (pedido.headers.has('Authorization')) return invalido();
+        const pase = unCampoJson(cuerpo, 'pase');
+        let credencial: CredencialCierre;
+        if (pase !== undefined) {
+          if (!pase) return fallo(cabeceras, 401, 'cierre-no-confirmado');
+          credencial = { pase };
+        } else {
+          if (!OBJETO_VACIO.test(cuerpo)) return invalido();
+          const secreto = leerCookie(pedido, RENOVACION);
+          if (!secreto) return fallo(cabeceras, 401, 'cierre-no-confirmado');
+          credencial = { secreto };
+        }
+        if (!sesiones.confirmarCierre) return fallo(cabeceras, 503, 'cierre-no-confirmado');
+        const familia = await sesiones.confirmarCierre(credencial);
+        return familia ? respuesta(cabeceras, 200, { estado: 'cerrado', familia }) : fallo(cabeceras, 401, 'cierre-no-confirmado');
+      }
       if (!OBJETO_VACIO.test(cuerpo)) return invalido();
       const secreto = leerCookie(pedido, RENOVACION);
       if (!secreto) return fallo(cabeceras, 401, 'sesion-invalida');
-      if (ruta === 'renovar') {
-        const sesion = await sesiones.renovar(secreto);
-        return sesion ? emitir(cabeceras, sesion) : fallo(cabeceras, 401, 'sesion-invalida');
-      }
-      await sesiones.cerrar(secreto);
-      cabeceras.append('Set-Cookie', cookie(RENOVACION, '', 0, 'Strict'));
-      return respuesta(cabeceras, 204);
+      const sesion = await sesiones.renovar(secreto);
+      return sesion ? emitir(cabeceras, sesion) : fallo(cabeceras, 401, 'sesion-invalida');
     } catch {
-      return fallo(cabeceras, 503, 'servicio-no-disponible');
+      return fallo(cabeceras, 503, ruta === 'cerrar' ? 'cierre-no-confirmado' : 'servicio-no-disponible');
     }
   };
 }

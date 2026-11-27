@@ -40,7 +40,10 @@ function entorno(cambio = {}) {
         sesiones.add('secreto-nuevo');
         return { pase: 'pase-nuevo', vence: 901, secreto: 'secreto-nuevo' };
       },
-      cerrar(secreto) { llamadas.cerrar.push(secreto); sesiones.delete(secreto); },
+      confirmarCierre({ secreto }) {
+        llamadas.cerrar.push(secreto);
+        return sesiones.delete(secreto) ? 'familia-cerrada' : null;
+      },
       verificar(pase) {
         llamadas.verificar.push(pase);
         return pase === 'pase-entrada'
@@ -260,7 +263,7 @@ test('redirección: Google envía formulario y doble CSRF; el éxito emite solo 
   assert.deepEqual(e.llamadas.entrar, [{ sub: 'google-sub', correo: 'persona@example.test' }]);
 });
 
-test('renovar y cerrar exigen origen, cabecera propia, JSON vacío y una única cookie; no cambian estado al rechazar', async () => {
+test('renovar y cerrar conservan las defensas de origen y CSRF, sin cambiar estado al rechazar', async () => {
   const e = entorno();
   e.sesiones.add('secreto-entrada');
   const cookie = RENOVACION + '=secreto-entrada';
@@ -276,15 +279,20 @@ test('renovar y cerrar exigen origen, cabecera propia, JSON vacío y una única 
     await error(await json(e.rutas, destino, {}, { cookie, extra: { [CABECERA]: '0' } }), 403, 'cabecera-invalida');
     await error(await json(e.rutas, destino, {}, { cookie, extra: { 'Content-Type': 'text/plain' } }), 415, 'tipo-no-admitido');
     for (const cuerpo of [null, [], { secreto: 'secreto-entrada' }]) {
-      await error(await json(e.rutas, destino, cuerpo, { cookie }), 400, 'pedido-invalido');
+      await error(await json(e.rutas, destino, cuerpo, { cookie }), 400,
+        camino === 'cerrar' ? 'cierre-no-confirmado' : 'pedido-invalido');
     }
     for (const ambigua of [undefined, `${cookie}; ${cookie}`]) {
       const res = await json(e.rutas, destino, {}, { cookie: ambigua });
-      await error(res, 401, 'sesion-invalida');
+      await error(res, 401, camino === 'cerrar' ? 'cierre-no-confirmado' : 'sesion-invalida');
       assert.equal(res.headers.get('Access-Control-Allow-Origin'), ORIGEN);
       assert.equal(res.headers.get('Access-Control-Allow-Credentials'), 'true');
     }
   }
+  for (const cuerpo of ['{"pase":"a","pase":"b"}', '{"pase":"a","extra":1}', '{"pase":']) {
+    await error(await json(e.rutas, '/ingreso/cerrar', cuerpo, { cookie, crudo: true }), 400, 'cierre-no-confirmado');
+  }
+  await error(await json(e.rutas, '/ingreso/cerrar', {}, { cookie, extra: { Authorization: 'Bearer invalido' } }), 400, 'cierre-no-confirmado');
   assert.deepEqual(e.llamadas.renovar, []);
   assert.deepEqual(e.llamadas.cerrar, []);
   assert.deepEqual([...e.sesiones], ['secreto-entrada']);
@@ -297,9 +305,9 @@ test('renovar y cerrar exigen origen, cabecera propia, JSON vacío y una única 
   await error(await json(e.rutas, '/ingreso/renovar', {}, { cookie }), 401, 'sesion-invalida');
   assert.deepEqual([...e.sesiones], ['secreto-nuevo']);
   const cerrar = await json(e.rutas, '/ingreso/cerrar', {}, { cookie: RENOVACION + '=secreto-nuevo' });
-  await respuesta(cerrar, 204);
+  await respuesta(cerrar, 200, { estado: 'cerrado', familia: 'familia-cerrada' });
   assert.equal(cerrar.headers.get('Access-Control-Allow-Origin'), ORIGEN);
-  assert.deepEqual(cerrar.headers.getSetCookie(), [RENOVACION + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict']);
+  assert.deepEqual(cerrar.headers.getSetCookie(), []);
   assert.deepEqual(e.llamadas.renovar, ['inexistente', 'secreto-entrada', 'secreto-entrada']);
   assert.deepEqual(e.llamadas.cerrar, ['secreto-nuevo']);
   assert.equal(e.sesiones.size, 0);
