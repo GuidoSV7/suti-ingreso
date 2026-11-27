@@ -112,3 +112,30 @@ De quien implementa, con aviso en el pedido:
 - Otros proveedores de ingreso (correo, Apple). La interfaz no los impide, pero no se construyen ahora.
 - Publicar el paquete en npm público. Va solo al registro propio.
 - Abrir issues o pedidos en `nema1502/tinkazo`.
+
+## Tasks
+
+- T1 — S1–S6, S25 (verificación): worktree Google; riesgo 2; commit pendiente.
+- T2 — S10–S21: worktree de cuentas y sesión; riesgo 2; commit pendiente.
+- T3 — S26–S31: worktree de navegador; riesgo 2; commit pendiente.
+- T4 — S5, S7–S9, S22–S25: rutas, desafío ligado al navegador y prueba integrada; riesgo 2; commit pendiente.
+- T5 — S7–S9, S27–S29, D3, O2: ejemplo, documentación y verificación en runtimes; commit pendiente.
+- T6 — Verificación independiente y entrega: un PR a main, sin merge ni publicación; pendiente.
+
+Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por comportamiento. Estimación inicial: 1.500–2.500 líneas de implementación, pruebas y documentación; no incluye el lockfile.
+
+## Log
+
+### L1
+
+Leé odd/tasks/suti-ingreso.md. Es la librería de ingreso de Suti: entrar con Google y sesión propia. Hacé la tarea completa.
+
+1. Trabajá en una rama y abrí un pedido a main cuando termine. No unas nada sin mi palabra.
+2. El cliente de Google real todavía no existe. Hacé todas las pruebas con un Google de mentira, como dice la tarea, y dejá el ejemplo listo para cuando lo tenga.
+3. El verificador del PR #302 de nema1502/tinkazo sirve de referencia. Ese repo se lee, no se toca. Si copiás código de ahí, el archivo conserva el aviso de derechos de su autor.
+4. No publiques el paquete en npm ni en el registro propio. No abras nada en el repo de Tinkazo.
+5. Al terminar, decime qué quedó probado y qué no, sin adornarlo.
+
+### L2
+
+Trabaja en Worktrees paralelos

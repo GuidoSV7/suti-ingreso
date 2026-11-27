@@ -1,0 +1,15 @@
+{
+  "name": "@suti/ingreso",
+  "version": "0.1.0",
+  "description": "Ingreso con Google y sesión propia para Node y Cloudflare Workers",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepare": "npm run build"
+  },
+  "devDependencies": { "typescript": "5.9.3" }
+}
