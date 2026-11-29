@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { crearGoogleFalso } from './falso-google.mjs';
 import { crearAlmacenMemoria, crearAlmacenNoncesMemoria, crearServidorIngreso, crearSesiones, crearVerificadorPases } from '../dist/servidor.js';
 
@@ -158,8 +159,111 @@ async function entrarEnVentana(e) {
   const credential = await google.comprobante({ cuerpo: { nonce: reto.nonce } });
   const res = await e.post('ventana', { credential }, reto.cookie);
   assert.equal(res.status, 200);
-  return { ...(await res.json()), cookie: parCookie(res) };
+  return { ...(await res.json()), cookie: parCookie(res), intento: reto.nonce, vinculo: parCookie(res, '__Host-suti-intento=') };
 }
+
+async function entrarPorRedireccion(e, sub = 'por-redireccion') {
+  const reto = await e.desafio('redireccion');
+  const cred = await google.comprobante({ cuerpo: { nonce: reto.nonce, sub } });
+  const res = await e.form(cred, `${reto.cookie}; g_csrf_token=doble-envio`);
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('Location'), '/');
+  assert.equal(await res.text(), '');
+  assert.equal(res.headers.getSetCookie().length, 2);
+  return res;
+}
+
+async function recuperacion(res, status, cuerpo) {
+  assert.equal(res.status, status);
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'), origen);
+  assert.equal(res.headers.get('Access-Control-Allow-Credentials'), 'true');
+  assert.equal(res.headers.get('Cache-Control'), 'no-store');
+  assert.equal(res.headers.get('Location'), null);
+  assert.deepEqual(res.headers.getSetCookie(), []);
+  assert.equal(await res.text(), JSON.stringify(cuerpo));
+}
+
+test('S47: una recuperación demorada de A no instala cookies después de una redirección de B', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const pedirA = { intento: a.intento };
+  const respuestaA = await e.post('renovar', pedirA, `${a.cookie}; ${a.vinculo}`);
+  const jar = new Map();
+  function aplicar(res) {
+    for (const linea of res.headers.getSetCookie()) {
+      const par = linea.split(';', 1)[0];
+      jar.set(par.split('=', 1)[0], par);
+    }
+  }
+  jar.set('__Host-suti-intento', a.vinculo);
+  const vueltaB = await entrarPorRedireccion(e);
+  aplicar(vueltaB);
+  const cookieB = parCookie(vueltaB);
+  assert.notEqual(cookieB, a.cookie);
+  aplicar(respuestaA); // El servidor respondió antes, pero el navegador recibe esta respuesta después de B.
+  await recuperacion(respuestaA, 200, { pase: a.pase, vence: a.vence });
+  assert.equal(jar.get('__Host-suti-renovacion'), cookieB);
+  const actual = [...jar.values()].join('; ');
+  await recuperacion(await e.post('renovar', pedirA, actual), 409, { motivo: 'ingreso-no-confirmado' });
+  const giroB = await e.post('renovar', {}, actual);
+  assert.equal(giroB.status, 200);
+  assert.equal(giroB.headers.getSetCookie().length, 1);
+  assert.notEqual(parCookie(giroB), cookieB);
+  const datosB = await giroB.json();
+  assert.deepEqual(Object.keys(datosB).sort(), ['pase', 'vence']);
+  assert.notEqual(familia(datosB.pase), familia(a.pase));
+});
+
+test('S47: una huella sin autenticar no liga un intento a la sesión de una redirección', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const cookieB = parCookie(await entrarPorRedireccion(e));
+  const resumen = createHash('sha256').update(cookieB.split('=')[1]).digest('base64url');
+  const inventado = `__Host-suti-intento=${a.intento}.${resumen}`;
+  await recuperacion(await e.post('renovar', { intento: a.intento }, `${cookieB}; ${inventado}`),
+    409, { motivo: 'ingreso-no-confirmado' });
+  const ultimo = a.vinculo.at(-1);
+  const alterado = a.vinculo.slice(0, -1) + (ultimo === 'A' ? 'E' : 'A');
+  const { nonce: otro } = await e.desafio('ventana');
+  for (const [intento, vinculo] of [[a.intento, alterado], [otro, a.vinculo]]) {
+    await recuperacion(await e.post('renovar', { intento }, `${a.cookie}; ${vinculo}`),
+      409, { motivo: 'ingreso-no-confirmado' });
+  }
+  await recuperacion(await e.post('renovar', { intento: a.intento }, `${a.cookie}; ${a.vinculo}`),
+    200, { pase: a.pase, vence: a.vence });
+  const legitima = await e.post('renovar', {}, cookieB);
+  assert.equal(legitima.status, 200);
+  assert.equal(legitima.headers.getSetCookie().length, 1);
+  assert.notEqual(familia((await legitima.json()).pase), familia(a.pase));
+});
+
+test('S47: el vínculo sobrevive al giro normal, la gracia repite el pase y el replay revoca al límite', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const renovar = (cookie, cuerpo = { intento: a.intento }) => e.post('renovar', cuerpo, `${cookie}; ${a.vinculo}`);
+  instante += 1_000;
+  const giro = await renovar(a.cookie, {});
+  assert.equal(giro.status, 200);
+  assert.equal(giro.headers.getSetCookie().length, 1);
+  const nueva = parCookie(giro);
+  assert.notEqual(nueva, a.cookie);
+  const original = await giro.json();
+  assert.equal(original.vence, a.vence + 1);
+  assert.equal(familia(original.pase), familia(a.pase));
+  instante += 9_999;
+  await recuperacion(await renovar(a.cookie), 200, original);
+  const vigente = await renovar(nueva);
+  const datos = await vigente.clone().json();
+  assert.deepEqual(Object.keys(datos).sort(), ['pase', 'vence']);
+  assert.equal(familia(datos.pase), familia(a.pase));
+  assert.equal(datos.vence, original.vence + 9);
+  await recuperacion(vigente, 200, datos);
+  instante++;
+  const invalida = { motivo: 'sesion-invalida' };
+  await recuperacion(await renovar(a.cookie), 401, invalida);
+  await recuperacion(await renovar(nueva), 401, invalida);
+  await recuperacion(await renovar(nueva, {}), 401, invalida);
+});
 
 test('A cierra, B entra por redirección firmada, y ni el reintento de A ni su respuesta demorada pisan a B', async () => {
   const e = entorno();

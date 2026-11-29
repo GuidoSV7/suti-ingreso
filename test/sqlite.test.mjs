@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { crearAlmacenSQLite } from '../dist/sqlite.js';
 import { crearSesiones } from '../dist/sesion.js';
+import { crearRutas } from '../dist/rutas.js';
 
 async function preparar(t) {
   let sqlite;
@@ -112,6 +113,70 @@ test('SQLite confirma atómicamente solo la familia conocida, del usuario y dent
   assert.equal(otra.rotar('nueva', 'siguiente', reloj, 'k'), null);
   otra.borrarPersona('u');
   assert.equal(almacen.confirmarCierre(cierre, reloj), null);
+});
+
+test('S47 SQLite: otra conexión recupera sin girar ni extender el vencimiento y respeta el cierre', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const clave = () => crypto.getRandomValues(new Uint8Array(32));
+  const origen = 'https://evento.example';
+  let ahora = 1_800_000_000_000;
+  const reloj = () => ahora;
+  const config = { claveSub: clave(), claveRenovacion: clave(), reloj, firma: { kid: 'recuperacion', privada, publica } };
+  function cliente(almacen) {
+    const atender = crearRutas({
+      origenes: [origen], paginaRedireccion: '/', ahora: reloj,
+      sesiones: crearSesiones({ ...config, almacen }),
+      async validarGoogle(nonce, { consumirNonce }) {
+        return await consumirNonce(nonce) ? { ok: true, persona: { sub: 'prueba' } } : { ok: false, motivo: 'nonce' };
+      },
+    });
+    return (ruta, cuerpo, Cookie) => atender(new Request(`${origen}/ingreso/${ruta}`, {
+      method: 'POST', headers: { Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1', ...(Cookie && { Cookie }) },
+      body: JSON.stringify(cuerpo),
+    }));
+  }
+  const a = cliente(sqlite.abrir().almacen);
+  const b = cliente(sqlite.abrir({ bigint: true }).almacen);
+  async function entrar() {
+    const reto = await a('nonce', { modo: 'ventana' });
+    assert.equal(reto.status, 200);
+    const { nonce } = await reto.json();
+    const entrada = await a('ventana', { credential: nonce }, reto.headers.getSetCookie()[0].split(';', 1)[0]);
+    assert.equal(entrada.status, 200);
+    const [renovacion, , vinculo] = entrada.headers.getSetCookie();
+    return { intento: nonce, cookies: [renovacion, vinculo].map((p) => p.split(';', 1)[0]).join('; '), ...(await entrada.json()) };
+  }
+  const vence = await entrar();
+  const cerrada = await entrar();
+  const fin = ahora + 30 * 86_400_000;
+  ahora = fin - 1;
+  const recuperada = await b('renovar', { intento: vence.intento }, vence.cookies);
+  assert.equal(recuperada.status, 200);
+  assert.equal(recuperada.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(recuperada.headers.getSetCookie(), []);
+  const { pase, vence: nuevoVencimiento, ...otros } = await recuperada.json();
+  assert.equal(nuevoVencimiento, Math.floor(ahora / 1000) + 900);
+  assert.deepEqual(otros, {});
+  const familia = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).familia;
+  assert.equal(familia(pase), familia(vence.pase));
+
+  const cierre = await a('cerrar', {}, cerrada.cookies);
+  assert.equal(cierre.status, 200);
+  assert.equal(await cierre.text(), JSON.stringify({ estado: 'cerrado', familia: familia(cerrada.pase) }));
+  assert.deepEqual(cierre.headers.getSetCookie(), []);
+  async function invalida({ intento, cookies }) {
+    for (const cuerpo of [{ intento }, {}]) {
+      const res = await b('renovar', cuerpo, cookies);
+      assert.equal(res.status, 401);
+      assert.equal(await res.text(), '{"motivo":"sesion-invalida"}');
+      assert.deepEqual(res.headers.getSetCookie(), []);
+    }
+  }
+  await invalida(cerrada);
+  ahora = fin;
+  await invalida(vence);
 });
 
 test('el adaptador impone unicidad y revierte la transacción si el sucesor colisiona; purga solo vencidas', async (t) => {

@@ -28,6 +28,9 @@ export interface DatosRenovacion {
 }
 
 export type ObjetivoCierre = { huella: string } | { familia: string; usuario: string; hasta: number };
+/** null: familia confirmada pero inválida; ingreso-no-confirmado: no se comprobó el vínculo. */
+export type ResultadoRecuperacion<T> = T | null | 'ingreso-no-confirmado';
+export type OperacionRenovacion = { sucesora: string } | { familia: string };
 
 /** Cada operación es atómica, también entre instancias que comparten datos. */
 export interface AlmacenSesion {
@@ -37,6 +40,8 @@ export interface AlmacenSesion {
   crearFamilia(familia: FamiliaNueva, huella: string): Pendiente<boolean>;
   /** Gira, repite o revoca. Lee el reloj síncrono dentro de la operación, después de obtener exclusividad. Nunca recibe el secreto. */
   rotar(huella: string, sucesora: string, reloj: () => number, kid: string): Pendiente<DatosRenovacion | null>;
+  /** Comprueba la familia antes de aplicar las reglas de renovación, sin girar ni extender su plazo. */
+  recuperar(huella: string, familia: string, reloj: () => number, kid: string): Pendiente<ResultadoRecuperacion<DatosRenovacion>>;
   /** Revoca la familia de cualquier huella conocida, incluso retirada. Es idempotente. */
   cerrar(huella: string): Pendiente<void>;
   /** Confirma solo una familia vigente, aun si ya fue revocada. Lee el reloj bajo exclusividad. */
@@ -77,6 +82,31 @@ export function crearAlmacenMemoria(): AlmacenSesion {
     return familia.familia;
   }
 
+  function renovar(huella: string, operacion: OperacionRenovacion, reloj: () => number, kid: string): ResultadoRecuperacion<DatosRenovacion> {
+    const anterior = huellas.get(huella);
+    if ('familia' in operacion && anterior?.familia.familia !== operacion.familia) return 'ingreso-no-confirmado';
+    if (!anterior) return null;
+    const ahora = reloj();
+    const { familia, giro } = anterior;
+    switch (decidirRenovacion({ ...familia, retirado: giro?.emitido ?? null }, ahora)) {
+      case 'rechazar': return null;
+      case 'repetir': return { ...giro! };
+      case 'revocar': revocar(familia); return null;
+      case 'girar': {
+        const datos = datosRenovacion(familia, kid, ahora);
+        if ('sucesora' in operacion) {
+          const { sucesora } = operacion;
+          if (huellas.has(sucesora)) throw new Error('Huella repetida');
+          anterior.giro = datos;
+          familia.vence = ahora + PLAZO_RENOVACION_MS;
+          familia.huellas.add(sucesora);
+          huellas.set(sucesora, { familia, giro: null });
+        }
+        return { ...datos };
+      }
+    }
+  }
+
   function quitarFamilia(familia: Familia) {
     for (const huella of familia.huellas) huellas.delete(huella);
     familias.delete(familia.familia);
@@ -103,24 +133,10 @@ export function crearAlmacenMemoria(): AlmacenSesion {
       return true;
     },
     rotar(huella, sucesora, reloj, kid) {
-      const anterior = huellas.get(huella);
-      if (!anterior) return null;
-      const ahora = reloj();
-      const { familia, giro } = anterior;
-      switch (decidirRenovacion({ ...familia, retirado: giro?.emitido ?? null }, ahora)) {
-        case 'rechazar': return null;
-        case 'repetir': return { ...giro! };
-        case 'revocar': revocar(familia); return null;
-        case 'girar': {
-          if (huellas.has(sucesora)) throw new Error('Huella repetida');
-          anterior.giro = datosRenovacion(familia, kid, ahora);
-          familia.vence = ahora + PLAZO_RENOVACION_MS;
-          familia.huellas.add(sucesora);
-          huellas.set(sucesora, { familia, giro: null });
-          return { ...anterior.giro };
-        }
-      }
+      const datos = renovar(huella, { sucesora }, reloj, kid);
+      return datos === 'ingreso-no-confirmado' ? null : datos;
     },
+    recuperar(huella, familia, reloj, kid) { return renovar(huella, { familia }, reloj, kid); },
     cerrar(huella) {
       const registro = huellas.get(huella);
       if (registro) revocar(registro.familia);

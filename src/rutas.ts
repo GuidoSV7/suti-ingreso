@@ -1,7 +1,7 @@
-import { huellaSecreto, utf8 } from './cripto-sesion.js';
+import type { ResultadoRecuperacion } from './almacen.js';
 import { crearLimiteInvalidos, resolverConexion, type ResolverClaveConexion } from './limites.js';
 import { crearAlmacenNoncesMemoria, type AlmacenNonces, type ModoIngreso } from './nonce.js';
-import type { CredencialCierre } from './sesion.js';
+import type { CredencialCierre, PaseSesion } from './sesion.js';
 
 export { crearAlmacenNoncesMemoria, type AlmacenNonces, type DesafioNonce, type ModoIngreso } from './nonce.js';
 
@@ -14,8 +14,9 @@ export type ValidarGoogleRutas = (
 ) => Resultado<{ ok: true; persona: PersonaGoogleRutas } | { ok: false; motivo: string }>;
 
 export interface SesionesRutas {
-  entrar(persona: PersonaGoogleRutas): Resultado<EmisionRutas>;
+  entrar(persona: PersonaGoogleRutas, intento?: string): Resultado<EmisionRutas & { vinculoIntento?: string }>;
   renovar(secreto: string): Resultado<EmisionRutas | null>;
+  recuperar(secreto: string, intento: string, vinculo: string): Resultado<ResultadoRecuperacion<PaseSesion>>;
   /** Método legado: no confirma una familia y la ruta ya no lo llama. */
   cerrar?(secreto: string): unknown;
   confirmarCierre(credencial: CredencialCierre): Resultado<string | null>;
@@ -182,16 +183,11 @@ function emitir(cabeceras: Headers, sesion: EmisionRutas, destino?: string) {
   return resultado;
 }
 
-async function emitirVinculo(resultado: Response, nonce: string, secreto: string) {
-  const prueba = `${nonce}.${await huellaSecreto(utf8(secreto))}`;
-  resultado.headers.append('Set-Cookie', cookie(INTENTO, prueba, EDAD_RENOVACION, 'Strict'));
-  return resultado;
-}
-
 export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promise<Response> {
   const { prefijo = '/ingreso', paginaRedireccion, sesiones, validarGoogle, claveConexion,
     ahora = Date.now, almacenNonces = crearAlmacenNoncesMemoria() } = opciones;
   if (typeof sesiones?.confirmarCierre !== 'function') throw new TypeError('El adaptador de sesiones debe implementar confirmarCierre');
+  if (typeof sesiones.recuperar !== 'function') throw new TypeError('El adaptador de sesiones debe implementar recuperar');
   if (prefijo !== '' && (!rutaLocal(prefijo) || prefijo.endsWith('/'))) throw new TypeError('Prefijo inválido');
   if (!rutaLocal(paginaRedireccion)) throw new TypeError('Página de redirección inválida');
   const origenes = new Set(opciones.origenes);
@@ -245,11 +241,16 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       }
       return fallo(cabeceras, espera === undefined ? 401 : 429, 'comprobante-invalido');
     }
-    const sesion = await sesiones.entrar(google.persona);
+    const sesion = modo === 'ventana' ? await sesiones.entrar(google.persona, consumido) : await sesiones.entrar(google.persona);
     senal?.throwIfAborted();
     const resultado = emitir(cabeceras, sesion, modo === 'redireccion' ? paginaRedireccion : undefined);
     resultado.headers.append('Set-Cookie', cookie(cookieNonce(consumido), '', 0, modo === 'ventana' ? 'Strict' : 'None'));
-    return modo === 'ventana' ? emitirVinculo(resultado, consumido, sesion.secreto) : resultado;
+    if (modo === 'ventana') {
+      const vinculo = sesion.vinculoIntento;
+      if (!vinculo || OCTETO_COOKIE_INVALIDO.test(vinculo)) throw new TypeError('Vínculo de intento inválido');
+      resultado.headers.append('Set-Cookie', cookie(INTENTO, vinculo, EDAD_RENOVACION, 'Strict'));
+    }
+    return resultado;
   }
 
   async function redirigirIngreso(pedido: Request, cabeceras: Headers): Promise<Response> {
@@ -257,7 +258,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
     let terminar!: () => void;
     const fin = new Promise<Response>((resolver) => {
       terminar = () => {
-        resolver(volver(cabeceras, paginaRedireccion));
+        resolver(volver(cabeceras, `${paginaRedireccion}?suti=reintentar`));
         control.abort();
       };
     });
@@ -352,16 +353,17 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       const intento = unCampoJson(cuerpo, 'intento');
       if (intento === undefined && !OBJETO_VACIO.test(cuerpo)) return invalido();
       const secreto = leerCookie(pedido, RENOVACION);
-      const prueba = !pedido.headers.get('Cookie')?.includes(',') && leerCookie(pedido, INTENTO); // Evitar cookies combinadas.
-      const nonce = prueba ? prueba.slice(0, 22) : undefined;
-      const vinculo = secreto && nonce && esValorNonce(nonce) && prueba === `${nonce}.${await huellaSecreto(utf8(secreto))}`
-        ? nonce : undefined;
-      if (intento !== undefined && intento !== vinculo) return fallo(cabeceras, 409, 'ingreso-no-confirmado');
+      if (intento !== undefined) {
+        const vinculo = !pedido.headers.get('Cookie')?.includes(',') && leerCookie(pedido, INTENTO); // Evitar cookies combinadas.
+        if (!secreto || !vinculo || !esValorNonce(intento)) return fallo(cabeceras, 409, 'ingreso-no-confirmado');
+        const datos = await sesiones.recuperar(secreto, intento, vinculo);
+        if (datos === 'ingreso-no-confirmado') return fallo(cabeceras, 409, datos);
+        if (!datos) return fallo(cabeceras, 401, 'sesion-invalida');
+        return respuesta(cabeceras, 200, { pase: datos.pase, vence: datos.vence });
+      }
       if (!secreto) return fallo(cabeceras, 401, 'sesion-invalida');
       const sesion = await sesiones.renovar(secreto);
-      if (!sesion) return fallo(cabeceras, 401, 'sesion-invalida');
-      const resultado = emitir(cabeceras, sesion);
-      return vinculo ? await emitirVinculo(resultado, vinculo, sesion.secreto) : resultado;
+      return sesion ? emitir(cabeceras, sesion) : fallo(cabeceras, 401, 'sesion-invalida');
     } catch {
       return fallo(cabeceras, 503, ruta === 'cerrar' ? 'cierre-no-confirmado' : 'servicio-no-disponible');
     }

@@ -1,5 +1,5 @@
 import { datosRenovacion, decidirRenovacion, familiaCerrable, PLAZO_RENOVACION_MS } from './almacen.js';
-import type { AlmacenSesion, FamiliaNueva } from './almacen.js';
+import type { AlmacenSesion, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
 
 type ParametroSQLite = string | number | null;
 
@@ -86,6 +86,33 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
   const borrar = db.prepare('DELETE FROM suti_personas WHERE usuario = ?');
   const depurar = db.prepare('DELETE FROM suti_familias WHERE vence <= ?');
 
+  function renovar(huella: string, operacion: OperacionRenovacion, reloj: () => number, kid: string): ResultadoRecuperacion<DatosRenovacion> {
+    return transaccion(() => {
+      const leida = leerHuella.get(huella) as FilaRenovacion | undefined;
+      if ('familia' in operacion && leida?.familia !== operacion.familia) return 'ingreso-no-confirmado';
+      if (!leida) return null;
+      const fila = {
+        ...leida,
+        vence: Number(leida.vence),
+        revocada: Number(leida.revocada) === 1,
+        retirado: leida.retirado === null ? null : Number(leida.retirado),
+      };
+      const ahora = reloj();
+      switch (decidirRenovacion(fila, ahora)) {
+        case 'rechazar': return null;
+        case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
+        case 'revocar': revocar.run(fila.familia, null); return null;
+        case 'girar':
+          if ('sucesora' in operacion) {
+            retirar.run(ahora, kid, huella);
+            insertarHuella.run(operacion.sucesora, fila.familia);
+            extender.run(ahora + PLAZO_RENOVACION_MS, fila.familia);
+          }
+          return datosRenovacion(fila, kid, ahora);
+      }
+    });
+  }
+
   return {
     guardarPersona(persona) {
       const fila = guardarPersona.get(persona.usuario, persona.huellaSub, persona.correoCifrado ?? null) as { usuario: string };
@@ -99,29 +126,11 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
         return true;
       });
     },
-    rotar(huella, siguiente, reloj, kid) {
-      return transaccion(() => {
-        const leida = leerHuella.get(huella) as FilaRenovacion | undefined;
-        if (!leida) return null;
-        const fila = {
-          ...leida,
-          vence: Number(leida.vence),
-          revocada: Number(leida.revocada) === 1,
-          retirado: leida.retirado === null ? null : Number(leida.retirado),
-        };
-        const ahora = reloj();
-        switch (decidirRenovacion(fila, ahora)) {
-          case 'rechazar': return null;
-          case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
-          case 'revocar': revocar.run(fila.familia, null); return null;
-          case 'girar':
-            retirar.run(ahora, kid, huella);
-            insertarHuella.run(siguiente, fila.familia);
-            extender.run(ahora + PLAZO_RENOVACION_MS, fila.familia);
-            return datosRenovacion(fila, kid, ahora);
-        }
-      });
+    rotar(huella, sucesora, reloj, kid) {
+      const datos = renovar(huella, { sucesora }, reloj, kid);
+      return datos === 'ingreso-no-confirmado' ? null : datos;
     },
+    recuperar(huella, familia, reloj, kid) { return renovar(huella, { familia }, reloj, kid); },
     cerrar(huella) { revocar.run(null, huella); },
     confirmarCierre(objetivo, reloj) {
       return transaccion(() => {

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { crearAlmacenNoncesMemoria, crearRutas } from '../dist/rutas.js';
 
@@ -7,12 +6,13 @@ const ORIGEN = 'https://app.example';
 const GOOGLE = 'https://accounts.google.com';
 const HOST = 'https://api.example';
 const RENOVACION = '__Host-suti-renovacion';
+const INTENTO = '__Host-suti-intento';
 const CABECERA = 'X-Suti-Ingreso';
 const publico = { keys: [{ kid: 'ed', kty: 'OKP', crv: 'Ed25519', x: 'publica' }] };
 
 function entorno(cambio = {}) {
   let ahora = 1_000;
-  const llamadas = { google: [], entrar: [], renovar: [], cerrar: [], verificar: [] };
+  const llamadas = { google: [], entrar: [], renovar: [], cerrar: [], verificar: [], recuperar: [] };
   const comprobantes = new Map();
   const sesiones = new Set();
   const opciones = {
@@ -30,10 +30,17 @@ function entorno(cambio = {}) {
       return { ok: false, motivo: comprobante }; // La ruta no debe reflejar motivos arbitrarios.
     },
     sesiones: {
-      entrar(persona) {
+      entrar(persona, intento) {
         llamadas.entrar.push(persona);
         sesiones.add('secreto-entrada');
-        return { pase: 'pase-entrada', vence: 900, secreto: 'secreto-entrada' };
+        return { pase: 'pase-entrada', vence: 900, secreto: 'secreto-entrada',
+          ...(intento && { vinculoIntento: vinculoSimulado(intento) }) };
+      },
+      recuperar(secreto, intento, vinculo) {
+        llamadas.recuperar.push([secreto, intento, vinculo]);
+        if (vinculo !== vinculoSimulado(intento)) return 'ingreso-no-confirmado';
+        if (!sesiones.has(secreto)) return null;
+        return secreto === 'secreto-entrada' ? { pase: 'pase-entrada', vence: 900 } : { pase: 'pase-nuevo', vence: 901 };
       },
       renovar(secreto) {
         llamadas.renovar.push(secreto);
@@ -117,18 +124,18 @@ const atributosRenovacion = '; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSi
 const borrarDesafio = ({ cookie }, modo = 'Strict') =>
   `${cookie.split('=')[0]}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=${modo}`;
 
-const pruebaIntento = (nonce, secreto) =>
-  `__Host-suti-intento=${nonce}.${createHash('sha256').update(secreto).digest('base64url')}`;
+const vinculoSimulado = (nonce) => `${nonce}.vinculo-opaco`;
+const pruebaIntento = (nonce) => `${INTENTO}=${vinculoSimulado(nonce)}`;
 const parCookie = (valor) => valor.split(';', 1)[0];
 
 async function entrada(res, d) {
   await respuesta(res, 200, { pase: 'pase-entrada', vence: 900 });
   assert.deepEqual(res.headers.getSetCookie(), [RENOVACION + '=secreto-entrada' + atributosRenovacion, borrarDesafio(d),
-    pruebaIntento(d.nonce, 'secreto-entrada') + atributosRenovacion]);
+    pruebaIntento(d.nonce) + atributosRenovacion]);
   assert.equal(res.headers.get('Location'), null);
 }
 
-test('renovar intento: rechaza una sesión ajena y pruebas ausentes, malformadas o duplicadas antes de tocar la sesión', async () => {
+test('renovar intento: rechaza vínculos ausentes, malformados, duplicados o para otro intento sin girar', async () => {
   const e = entorno();
   const a = await desafio(e.rutas);
   const ingreso = await ventana(e.rutas, e.firmar(a.nonce), a.cookie);
@@ -136,29 +143,36 @@ test('renovar intento: rechaza una sesión ajena y pruebas ausentes, malformadas
   const { nonce: otro } = await desafio(e.rutas);
   for (const [intento, cookie] of [
     [otro, actual], [otro, `${actual}; ${prueba}`], [a.nonce, actual], [a.nonce, prueba],
-    [a.nonce, `${actual}; __Host-suti-intento=malformado`], [a.nonce, `${actual}; ${prueba}; ${prueba}`],
+    [a.nonce, `${actual}; ${INTENTO}=malformado`], [a.nonce, `${actual}; ${prueba}; ${prueba}`],
+    [a.nonce, `${actual}; ${actual}; ${prueba}`], [a.nonce, `${actual}, ${prueba}`],
+    ['', `${actual}; ${prueba}`],
   ]) await error(await json(e.rutas, '/ingreso/renovar', { intento }, { cookie }), 409, 'ingreso-no-confirmado');
+  assert.deepEqual(e.llamadas.recuperar, [['secreto-entrada', otro, vinculoSimulado(a.nonce)],
+    ['secreto-entrada', a.nonce, 'malformado']]);
   assert.deepEqual(e.llamadas.renovar, []);
+  assert.deepEqual([...e.sesiones], ['secreto-entrada']);
   const normal = await json(e.rutas, '/ingreso/renovar', {}, { cookie: actual });
   await respuesta(normal, 200, { pase: 'pase-nuevo', vence: 901 });
   assert.deepEqual(normal.headers.getSetCookie(), [RENOVACION + '=secreto-nuevo' + atributosRenovacion]);
 });
 
-test('renovar intento: acepta el popup exacto y mantiene el vínculo al girar con y sin intento', async () => {
+test('renovar intento: el adaptador entrega solo el pase, mientras que el giro normal emite una sola cookie', async () => {
   const e = entorno();
   const d = await desafio(e.rutas);
   const ingreso = await ventana(e.rutas, e.firmar(d.nonce), d.cookie);
   const [actual, , prueba] = ingreso.headers.getSetCookie().map(parCookie);
   const renovar = (cuerpo, cookie) => json(e.rutas, '/ingreso/renovar', cuerpo, { cookie });
-  const girada = await renovar({ intento: d.nonce }, `${actual}; ${prueba}`);
-  await respuesta(girada, 200, { pase: 'pase-nuevo', vence: 901 });
-  const [nueva, nuevaPrueba] = girada.headers.getSetCookie().map(parCookie);
-  await error(await renovar({ intento: d.nonce }, `${nueva}; ${prueba}`), 409, 'ingreso-no-confirmado');
-  const normal = await renovar({}, `${nueva}; ${nuevaPrueba}`);
+  const recuperada = await renovar({ intento: d.nonce }, `${actual}; ${prueba}`);
+  await respuesta(recuperada, 200, { pase: 'pase-entrada', vence: 900 });
+  assert.deepEqual(recuperada.headers.getSetCookie(), []);
+  assert.deepEqual([...e.sesiones], ['secreto-entrada']);
+  const normal = await renovar({}, `${actual}; ${prueba}`);
   await respuesta(normal, 200, { pase: 'pase-nuevo', vence: 901 });
-  assert.deepEqual(normal.headers.getSetCookie(), [RENOVACION + '=secreto-siguiente' + atributosRenovacion,
-    pruebaIntento(d.nonce, 'secreto-siguiente') + atributosRenovacion]);
-  assert.deepEqual(e.llamadas.renovar, ['secreto-entrada', 'secreto-nuevo']);
+  assert.deepEqual(normal.headers.getSetCookie(), [RENOVACION + '=secreto-nuevo' + atributosRenovacion]);
+  const siguiente = await renovar({ intento: d.nonce }, `${RENOVACION}=secreto-nuevo; ${prueba}`);
+  await respuesta(siguiente, 200, { pase: 'pase-nuevo', vence: 901 });
+  assert.deepEqual(siguiente.headers.getSetCookie(), []);
+  assert.deepEqual(e.llamadas.renovar, ['secreto-entrada']);
 });
 
 test('ventana: el nonce depende de la cookie y del modo, y se usa una vez sin mezclar pestañas', async () => {
@@ -288,7 +302,7 @@ test('redirección: a los treinta segundos vuelve sin cookies y cancela la lectu
   assert.deepEqual([lista, cancelado], [true, true]);
   const r = await vuelta;
   await respuesta(r, 303);
-  assert.equal(r.headers.get('Location'), '/bienvenida');
+  assert.equal(r.headers.get('Location'), '/bienvenida?suti=reintentar');
   assert.deepEqual(r.headers.getSetCookie(), []);
   assert.deepEqual([e.llamadas.google, e.llamadas.entrar, e.sesiones.size], [[], [], 0]);
 });
@@ -317,7 +331,7 @@ test('redirección: una verificación que termina después del plazo no crea una
   seguir();
   const r = await vuelta;
   await respuesta(r, 303);
-  assert.equal(r.headers.get('Location'), '/bienvenida');
+  assert.equal(r.headers.get('Location'), '/bienvenida?suti=reintentar');
   assert.deepEqual(r.headers.getSetCookie(), []);
   await new Promise(setImmediate);
   assert.deepEqual([e.llamadas.google.length, e.llamadas.entrar, e.sesiones.size], [1, [], 0]);
@@ -355,14 +369,16 @@ test('redirección: Google envía formulario y doble CSRF; el éxito emite solo 
   assert.deepEqual(e.llamadas.entrar, [{ sub: 'google-sub', correo: 'persona@example.test' }]);
 });
 
-test('crearRutas exige un método confirmarCierre al montar el adaptador', () => {
-  const { opciones, llamadas } = entorno();
-  const { confirmarCierre: _confirmar, ...sesiones } = opciones.sesiones;
-  const error = { name: 'TypeError', message: 'El adaptador de sesiones debe implementar confirmarCierre' };
-  assert.throws(() => crearRutas({ ...opciones, sesiones }), error);
-  assert.throws(() => crearRutas({ ...opciones, sesiones: { ...sesiones, confirmarCierre: true } }), error);
-  assert.deepEqual(Object.values(llamadas), [[], [], [], [], []]);
-});
+for (const metodo of ['confirmarCierre', 'recuperar']) {
+  test(`crearRutas exige el método ${metodo} al montar el adaptador`, () => {
+    const { opciones, llamadas } = entorno();
+    const { [metodo]: _omitido, ...sesiones } = opciones.sesiones;
+    const error = { name: 'TypeError', message: `El adaptador de sesiones debe implementar ${metodo}` };
+    assert.throws(() => crearRutas({ ...opciones, sesiones }), error);
+    assert.throws(() => crearRutas({ ...opciones, sesiones: { ...sesiones, [metodo]: true } }), error);
+    assert.ok(Object.values(llamadas).every((lista) => lista.length === 0));
+  });
+}
 
 test('cerrar ignora una cabecera Authorization genérica y usa la cookie con {}', async () => {
   const e = entorno();
@@ -456,7 +472,7 @@ test('preflight solo permite orígenes, métodos y cabeceras previstos; no lee n
   const redir = await opciones('redireccion', ORIGEN, 'POST', 'Content-Type');
   await error(redir, 405, 'metodo-no-permitido');
   assert.equal(redir.headers.get('Allow'), 'POST');
-  assert.deepEqual(Object.values(e.llamadas), [[], [], [], [], []]);
+  assert.ok(Object.values(e.llamadas).every((lista) => lista.length === 0));
 });
 
 test('no acepta JSON ambiguo, tipos parecidos ni cuerpos demasiado grandes, incluso sin Content-Length', async () => {

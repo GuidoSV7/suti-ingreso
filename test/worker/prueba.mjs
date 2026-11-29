@@ -65,8 +65,13 @@ export default {
     exigir(cookies.length === 3, 'No se conservaron los tres campos Set-Cookie');
     const cookie = cookies.filter((valor) => !valor.startsWith('__Host-suti-nonce-'))
       .map((valor) => valor.split(';', 1)[0]).join('; ');
-    const renovada = await post('renovar', { intento: nonce }, cookie);
-    exigir(renovada.status === 200, 'Falló la renovación');
+    const recuperada = await post('renovar', { intento: nonce }, cookie);
+    exigir(recuperada.status === 200 && recuperada.headers.getSetCookie().length === 0, 'La recuperación no debe girar ni emitir cookies');
+    exigir(await recuperada.text() === await entrada.text(), 'No se recuperó el pase de la sesión de ventana');
+    const renovada = await post('renovar', {}, cookie);
+    const [nueva] = renovada.headers.getSetCookie();
+    exigir(renovada.status === 200 && renovada.headers.getSetCookie().length === 1 &&
+      nueva.startsWith('__Host-suti-renovacion=') && !cookie.includes(nueva.split(';', 1)[0]), 'La renovación normal no giró la cookie');
     const { pase } = await renovada.json();
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));
     const offline = await crearVerificadorPases(await jwks.json(), ahora);
@@ -77,7 +82,7 @@ export default {
     const cerrar = await post('cerrar', { pase });
     exigir(cerrar.status === 200 && cerrar.headers.getSetCookie().length === 0, 'El cierre expirado no es seguro');
     exigir(await cerrar.text() === JSON.stringify({ estado: 'cerrado', familia }), 'Familia cerrada incorrecta');
-    const muerta = await post('renovar', {}, renovada.headers.getSetCookie()[0].split(';', 1)[0]);
+    const muerta = await post('renovar', {}, nueva.split(';', 1)[0]);
     exigir(muerta.status === 401 && muerta.headers.getSetCookie().length === 0, 'La cookie revocada no quedó inerte');
   },
 };
