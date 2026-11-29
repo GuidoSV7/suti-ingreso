@@ -1,5 +1,28 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { link, mkdtemp, open, realpath, rmdir, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+async function guardarLlaves(archivo, contenido) {
+  const padre = await realpath(dirname(archivo));
+  const directorio = await mkdtemp(join(padre, '.suti-llaves-'));
+  const temporal = join(directorio, 'llaves.json');
+  try {
+    const salida = await open(temporal, 'wx', 0o600);
+    try {
+      try {
+        await salida.writeFile(contenido);
+      } finally {
+        await salida.close();
+      }
+      // Publicar solo el archivo completo; el enlace falla si el destino existe.
+      await link(temporal, archivo);
+    } finally {
+      await unlink(temporal);
+    }
+  } finally {
+    await rmdir(directorio);
+  }
+}
 
 const [archivo, ...sobrantes] = process.argv.slice(2);
 
@@ -20,7 +43,7 @@ if (!archivo || sobrantes.length) {
 
     // Solo en este proceso: la máscara no debe quitar permisos al dueño.
     process.umask(0o077);
-    await writeFile(archivo, `${JSON.stringify(llaves, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    await guardarLlaves(archivo, `${JSON.stringify(llaves, null, 2)}\n`);
     console.log(JSON.stringify({ kid, publica }));
   } catch (error) {
     // Evitar que los mensajes de Node incluyan rutas u otros detalles del archivo.

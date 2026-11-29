@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { access, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,11 +19,14 @@ async function preparar(t) {
   await mkdir(directorio);
   const archivo = join(directorio, 'llaves.json');
 
-  async function ejecutar(argumentos, mascara = 0o022) {
+  async function ejecutar(argumentos, { mascara = 0o022, limiteBytes } = {}) {
+    const comando = ['npm', 'run', '--silent', 'generar-llaves', '--', ...argumentos];
+    if (limiteBytes !== undefined) comando.unshift('prlimit', `--fsize=${limiteBytes}:${limiteBytes}`, '--');
+    const [binario, ...parametros] = comando;
     const anterior = process.umask(mascara);
     let ejecucion;
     try {
-      ejecucion = ejecutarNpm('npm', ['run', '--silent', 'generar-llaves', '--', ...argumentos], {
+      ejecucion = ejecutarNpm(binario, parametros, {
         cwd: new URL('..', import.meta.url),
         env: { ...process.env, npm_config_cache: join(temporal, 'npm'), npm_config_logs_max: '0', npm_config_update_notifier: 'false' },
       });
@@ -75,8 +78,9 @@ async function comprobarGeneracion({ codigo, stdout, stderr }, archivo) {
 }
 
 test('generar-llaves crea llaves utilizables con modo 0600 aun con una máscara permisiva', async (t) => {
-  const { archivo, ejecutar } = await preparar(t);
-  await comprobarGeneracion(await ejecutar([archivo], 0o000), archivo);
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  await comprobarGeneracion(await ejecutar([archivo], { mascara: 0o000 }), archivo);
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
 });
 
 test('generar-llaves exige exactamente un archivo no vacío', async (t) => {
@@ -88,7 +92,7 @@ test('generar-llaves exige exactamente un archivo no vacío', async (t) => {
 });
 
 test('generar-llaves no cambia el contenido ni el modo de un archivo existente', async (t) => {
-  const { archivo, ejecutar } = await preparar(t);
+  const { archivo, directorio, ejecutar } = await preparar(t);
   await writeFile(archivo, 'contenido previo\n', { mode: 0o640 });
   const anterior = await stat(archivo);
   comprobarRechazo(await ejecutar([archivo]), yaExiste);
@@ -97,6 +101,7 @@ test('generar-llaves no cambia el contenido ni el modo de un archivo existente',
   assert.equal(posterior.mode, anterior.mode);
   assert.equal(posterior.ino, anterior.ino);
   assert.equal(posterior.mtimeMs, anterior.mtimeMs);
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
 });
 
 test('generar-llaves no sigue un enlace simbólico cuyo destino no existe', async (t) => {
@@ -106,6 +111,7 @@ test('generar-llaves no sigue un enlace simbólico cuyo destino no existe', asyn
   comprobarRechazo(await ejecutar([archivo]), yaExiste);
   assert.equal(await readlink(archivo), destino);
   await assert.rejects(access(destino), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
 });
 
 test('generar-llaves informa un error de escritura sin crear el directorio faltante', async (t) => {
@@ -114,9 +120,24 @@ test('generar-llaves informa un error de escritura sin crear el directorio falta
   assert.deepEqual(await readdir(directorio), []);
 });
 
+test('generar-llaves no deja un destino parcial ni temporales y permite reintentar', async (t) => {
+  if (process.platform !== 'linux') return t.skip('requiere prlimit de Linux');
+  const limite = spawnSync('prlimit', ['--version'], { stdio: 'ignore' });
+  if (limite.error?.code === 'ENOENT') return t.skip('requiere prlimit de Linux');
+  assert.equal(limite.status, 0);
+
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  comprobarRechazo(await ejecutar([archivo], { limiteBytes: 128 }), noSePudoCrear);
+  assert.deepEqual(await readdir(directorio), [], 'no debe quedar un archivo parcial ni un temporal');
+
+  await comprobarGeneracion(await ejecutar([archivo]), archivo);
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
+});
+
 test('generar-llaves permite un solo ganador si dos procesos eligen el mismo archivo', async (t) => {
   const { archivo, directorio, ejecutar } = await preparar(t);
-  const resultados = await Promise.all([ejecutar([archivo], 0o777), ejecutar([archivo], 0o777)]);
+  const opciones = { mascara: 0o777 };
+  const resultados = await Promise.all([ejecutar([archivo], opciones), ejecutar([archivo], opciones)]);
   const [ganador, rechazo] = resultados.sort((a, b) => a.codigo - b.codigo);
   comprobarRechazo(rechazo, yaExiste);
   await comprobarGeneracion(ganador, archivo);

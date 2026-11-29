@@ -37,7 +37,9 @@ Desde un clon del repositorio, ejecutá `npm run generar-llaves -- <archivo>` co
 
 Si termina con código `0`, el guion escribe en stdout una sola línea JSON con `kid` y `publica`. Para ver solo esa línea sin el encabezado de npm, usá `npm run --silent generar-llaves -- <archivo>`. No imprime la privada ni los secretos. Podés comprobar los permisos con `ls -l <archivo>`: el archivo debe aparecer como `-rw-------`, sin tener que mostrar su contenido.
 
-Si falta el argumento o se pasa más de uno, escribe `Uso: npm run generar-llaves -- <archivo>` en stderr. Si la ruta ya existe (incluso si es un enlace simbólico), escribe `El archivo de llaves ya existe; no se modificó.`: no sobrescribe el archivo, aunque se ejecuten dos guiones a la vez. Ante otros errores (por ejemplo, si falta el directorio), escribe `No se pudo crear el archivo de llaves.`. Todos esos rechazos salen con código `1` y sin salida del guion en stdout. Para comprobar estos casos sin generar llaves de uso real, ejecutá `node --test test/generar-llaves.test.mjs`.
+El guion escribe y cierra el archivo en un subdirectorio temporal privado junto al destino antes de publicarlo mediante un enlace duro. Usá un sistema de archivos que admita enlaces duros. Si falla la escritura, no se publica un archivo parcial: el guion limpia el temporal y podés reintentar en la misma ruta.
+
+Si falta el argumento o se pasa más de uno, escribe `Uso: npm run generar-llaves -- <archivo>` en stderr. Si la ruta ya existe (incluso si es un enlace simbólico), escribe `El archivo de llaves ya existe; no se modificó.`: no sobrescribe el archivo, aunque se ejecuten dos guiones a la vez. Ante otros errores (por ejemplo, si falta el directorio), escribe `No se pudo crear el archivo de llaves.`. Todos esos rechazos salen con código `1` y sin salida del guion en stdout. Para comprobar estos casos sin generar llaves de uso real, ejecutá `node --test test/generar-llaves.test.mjs`. La prueba de escritura parcial requiere `prlimit` en Linux.
 
 ## Almacenes y renovación
 
