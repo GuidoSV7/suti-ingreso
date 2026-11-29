@@ -5,7 +5,7 @@
 | Método | Resultado |
 | --- | --- |
 | `entrar({ sub, correo? }, intento?)` | `Promise<{ pase: string; vence: number; secreto: string; vinculoIntento?: string }>`; solo incluye `vinculoIntento` si recibió el desafío de ventana ya consumido. |
-| `renovar(secreto)` | `{ pase, vence, secreto }` o `null` para un secreto inválido, vencido o revocado. Los errores de infraestructura no se convierten en `null`. |
+| `renovar(secreto)` | `Promise<{ pase, vence, secreto } \| null>`; `null` indica un secreto inválido, vencido o revocado. Los errores de infraestructura no se convierten en `null`. |
 | `recuperar(secreto, intento, vinculo)` | `{ pase, vence }` del ingreso original, `ingreso-no-confirmado` si no se puede recuperar o `null` si la credencial comprobada no es válida. No emite un secreto nuevo. |
 | `cerrar(secreto)` | `Promise<void>`; método legado, idempotente incluso con un secreto ausente o desconocido. |
 | `confirmarCierre({pase} \| {secreto})` | `Promise<string \| null>`; devuelve la familia confirmada al revocarla o si ya estaba revocada y sigue dentro de plazo. `null` indica que la credencial no permite confirmarla. |
@@ -14,6 +14,8 @@
 | `borrarPersona(usuario)` | `Promise<void>`; borra persona y todas sus familias y huellas. |
 
 `vence` es el vencimiento del pase en **segundos Unix**. El pase es un JWT Ed25519 de 15 minutos con `sub` (identificador interno), `via`, `iat`, `exp`, `familia` y `extra`. Para respuestas HTTP, **no enviar `secreto` como JSON**. La ruta guarda ese valor en la cookie `__Host-` con `Path=/`, `HttpOnly`, `Secure`, `SameSite=Strict` y una duración de 30 días. Al cerrar, la ruta revoca en el servidor sin modificar la cookie; revocada, queda inerte hasta que venza o la reemplace un nuevo ingreso. El navegador conserva el pase solo en memoria. Lo envía como `Authorization: Bearer` para autenticarse; para cerrar va en el JSON, porque `/cerrar` ignora esa cabecera. El control de origen, JSON, cabecera propia y CORS queda en las rutas.
+
+El vínculo de intento autentica la emisión y el `kid` originales: un formato de desarrollo anterior no incluía esos datos y se rechaza. Antes de la primera publicación no se mantienen lectores de formatos internos descartados. Si en un entorno de desarrollo queda un vínculo anterior, se pide un desafío nuevo; la renovación ordinaria con la cookie de sesión no depende de ese vínculo.
 
 ## Configuración y llaves
 
