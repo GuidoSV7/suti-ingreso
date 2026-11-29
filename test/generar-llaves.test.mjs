@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
-import { access, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +12,21 @@ const uso = 'Uso: npm run generar-llaves -- <archivo>\n';
 const yaExiste = 'El archivo de llaves ya existe; no se modificó.\n';
 const noSePudoCrear = 'No se pudo crear el archivo de llaves.\n';
 
+function precargarFallos(fallos) {
+  const codigo = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { basename } from 'node:path';
+    if (basename(process.argv[1] ?? '') === 'generar-llaves.mjs') {
+      for (const [operacion, code] of Object.entries(${JSON.stringify(fallos)})) {
+        fs[operacion] = async () => { throw Object.assign(new Error('fallo de prueba'), { code }); };
+      }
+      syncBuiltinESMExports();
+    }
+  `;
+  return `--import=data:text/javascript,${encodeURIComponent(codigo)}`;
+}
+
 async function preparar(t) {
   const temporal = await mkdtemp(join(tmpdir(), 'suti-llaves-'));
   t.after(() => rm(temporal, { recursive: true, force: true }));
@@ -19,17 +34,16 @@ async function preparar(t) {
   await mkdir(directorio);
   const archivo = join(directorio, 'llaves.json');
 
-  async function ejecutar(argumentos, { mascara = 0o022, limiteBytes } = {}) {
+  async function ejecutar(argumentos, { mascara = 0o022, limiteBytes, fallos } = {}) {
     const comando = ['npm', 'run', '--silent', 'generar-llaves', '--', ...argumentos];
     if (limiteBytes !== undefined) comando.unshift('prlimit', `--fsize=${limiteBytes}:${limiteBytes}`, '--');
     const [binario, ...parametros] = comando;
+    const env = { ...process.env, npm_config_cache: join(temporal, 'npm'), npm_config_logs_max: '0', npm_config_update_notifier: 'false' };
+    if (fallos) env.NODE_OPTIONS = [env.NODE_OPTIONS, precargarFallos(fallos)].filter(Boolean).join(' ');
     const anterior = process.umask(mascara);
     let ejecucion;
     try {
-      ejecucion = ejecutarNpm(binario, parametros, {
-        cwd: new URL('..', import.meta.url),
-        env: { ...process.env, npm_config_cache: join(temporal, 'npm'), npm_config_logs_max: '0', npm_config_update_notifier: 'false' },
-      });
+      ejecucion = ejecutarNpm(binario, parametros, { cwd: new URL('..', import.meta.url), env });
     } finally {
       process.umask(anterior);
     }
@@ -46,13 +60,11 @@ async function preparar(t) {
 
 function comprobarRechazo({ codigo, stdout, stderr }, mensaje) {
   assert.equal(codigo, 1);
-  assert.ok(stdout === '', 'un rechazo no escribe en stdout');
-  assert.ok(stderr === mensaje, 'el rechazo escribe solo el mensaje esperado en stderr');
+  assert.ok(stdout === '', 'un código distinto de cero no escribe en stdout');
+  assert.ok(stderr === mensaje, 'stderr contiene solo el mensaje esperado');
 }
 
-async function comprobarGeneracion({ codigo, stdout, stderr }, archivo) {
-  assert.equal(codigo, 0);
-  assert.ok(stderr === '', 'la generación no escribe en stderr');
+async function comprobarArchivo(archivo) {
   assert.equal((await stat(archivo)).mode & 0o777, 0o600);
 
   const llaves = JSON.parse(await readFile(archivo, 'utf8'));
@@ -74,7 +86,14 @@ async function comprobarGeneracion({ codigo, stdout, stderr }, archivo) {
     assert.ok(bytes.toString('base64url') === clave);
   }
   assert.equal(new Set(claves).size, claves.length);
-  assert.ok(stdout === `${JSON.stringify({ kid, publica })}\n`, 'stdout contiene solo el kid y la JWK pública');
+  return { kid, publica };
+}
+
+async function comprobarGeneracion({ codigo, stdout, stderr }, archivo) {
+  assert.equal(codigo, 0);
+  assert.ok(stderr === '', 'una generación exitosa no escribe en stderr');
+  const salida = await comprobarArchivo(archivo);
+  assert.ok(stdout === `${JSON.stringify(salida)}\n`, 'stdout contiene solo el kid y la JWK pública');
 }
 
 test('generar-llaves crea llaves utilizables con modo 0600 aun con una máscara permisiva', async (t) => {
@@ -112,6 +131,113 @@ test('generar-llaves no sigue un enlace simbólico cuyo destino no existe', asyn
   assert.equal(await readlink(archivo), destino);
   await assert.rejects(access(destino), { code: 'ENOENT' });
   assert.deepEqual(await readdir(directorio), ['llaves.json']);
+});
+
+test('generar-llaves conserva la colisión con un directorio existente aun con barra final', async (t) => {
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  await mkdir(archivo, { mode: 0o750 });
+  const centinela = join(archivo, 'centinela');
+  await writeFile(centinela, 'sin cambios\n');
+  const antes = await stat(archivo);
+  const resultado = await ejecutar([`${archivo}/`]);
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
+  assert.deepEqual(await readdir(archivo), ['centinela']);
+  assert.equal(await readFile(centinela, 'utf8'), 'sin cambios\n');
+  const despues = await stat(archivo);
+  assert.equal(despues.ino, antes.ino);
+  assert.equal(despues.mode, antes.mode);
+  assert.equal(despues.mtimeMs, antes.mtimeMs);
+  comprobarRechazo(resultado, yaExiste);
+});
+
+test('generar-llaves conserva la colisión con un archivo existente aun con barra final', async (t) => {
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  await writeFile(archivo, 'contenido previo\n', { mode: 0o640 });
+  const antes = await stat(archivo);
+  const resultado = await ejecutar([`${archivo}/`]);
+  assert.equal(await readFile(archivo, 'utf8'), 'contenido previo\n');
+  const despues = await stat(archivo);
+  assert.equal(despues.ino, antes.ino);
+  assert.equal(despues.mode, antes.mode);
+  assert.equal(despues.mtimeMs, antes.mtimeMs);
+  assert.deepEqual(await readdir(directorio), ['llaves.json']);
+  comprobarRechazo(resultado, yaExiste);
+});
+
+for (const destinoExiste of [false, true]) {
+  const tipo = destinoExiste ? 'a un directorio' : 'roto';
+  test(`generar-llaves conserva la colisión con un enlace ${tipo} aun con barra final`, async (t) => {
+    const { archivo, directorio, ejecutar } = await preparar(t);
+    const destino = join(directorio, 'destino');
+    if (destinoExiste) await mkdir(destino);
+    await symlink(destino, archivo, 'dir');
+    const antes = await lstat(archivo);
+    const resultado = await ejecutar([`${archivo}/`]);
+    assert.equal(await readlink(archivo), destino);
+    const despues = await lstat(archivo);
+    assert.equal(despues.ino, antes.ino);
+    assert.equal(despues.mode, antes.mode);
+    assert.equal(despues.mtimeMs, antes.mtimeMs);
+    if (destinoExiste) {
+      assert.deepEqual(await readdir(destino), []);
+      assert.deepEqual((await readdir(directorio)).sort(), ['destino', 'llaves.json']);
+    } else {
+      await assert.rejects(access(destino), { code: 'ENOENT' });
+      assert.deepEqual(await readdir(directorio), ['llaves.json']);
+    }
+    comprobarRechazo(resultado, yaExiste);
+  });
+}
+
+async function comprobarTemporal(directorio, destino, contenido) {
+  const nombres = await readdir(directorio);
+  const temporal = nombres.find(nombre => nombre.startsWith('.suti-llaves-'));
+  assert.ok(temporal, 'queda el temporal que no se pudo limpiar');
+  assert.deepEqual(nombres.sort(), [temporal, ...destino].sort());
+  const ruta = join(directorio, temporal);
+  assert.equal((await stat(ruta)).mode & 0o777, 0o700);
+  assert.deepEqual(await readdir(ruta), contenido);
+  return ruta;
+}
+
+for (const operacion of ['unlink', 'rmdir']) {
+  test(`generar-llaves conserva el archivo publicado y el error fijo si falla ${operacion} del temporal`, async (t) => {
+    const { archivo, directorio, ejecutar } = await preparar(t);
+    const resultado = await ejecutar([archivo], { fallos: { [operacion]: 'EACCES' } });
+    const quedaArchivo = operacion === 'unlink';
+    const temporal = await comprobarTemporal(directorio, ['llaves.json'], quedaArchivo ? ['llaves.json'] : []);
+    const destino = await stat(archivo);
+    assert.equal(destino.nlink, quedaArchivo ? 2 : 1);
+    if (quedaArchivo) {
+      const enlace = await stat(join(temporal, 'llaves.json'));
+      assert.equal(enlace.mode & 0o777, 0o600);
+      assert.equal(enlace.ino, destino.ino);
+    }
+    await comprobarArchivo(archivo);
+    comprobarRechazo(resultado, noSePudoCrear);
+  });
+}
+
+test('generar-llaves conserva el rechazo por destino existente aunque falle la limpieza', async (t) => {
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  await writeFile(archivo, 'contenido previo\n', { mode: 0o640 });
+  const antes = await stat(archivo);
+  const resultado = await ejecutar([archivo], { fallos: { unlink: 'EACCES' } });
+  assert.equal(await readFile(archivo, 'utf8'), 'contenido previo\n');
+  const despues = await stat(archivo);
+  assert.equal(despues.mode, antes.mode);
+  assert.equal(despues.ino, antes.ino);
+  assert.equal(despues.mtimeMs, antes.mtimeMs);
+  const temporal = await comprobarTemporal(directorio, ['llaves.json'], ['llaves.json']);
+  assert.equal((await stat(join(temporal, 'llaves.json'))).mode & 0o777, 0o600);
+  comprobarRechazo(resultado, yaExiste);
+});
+
+test('generar-llaves no confunde un fallo de publicación con una colisión al limpiar', async (t) => {
+  const { archivo, directorio, ejecutar } = await preparar(t);
+  const resultado = await ejecutar([archivo], { fallos: { link: 'EACCES', rmdir: 'EEXIST' } });
+  await comprobarTemporal(directorio, [], []);
+  comprobarRechazo(resultado, noSePudoCrear);
 });
 
 test('generar-llaves informa un error de escritura sin crear el directorio faltante', async (t) => {

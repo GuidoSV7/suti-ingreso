@@ -37,9 +37,15 @@ Desde un clon del repositorio, ejecutá `npm run generar-llaves -- <archivo>` co
 
 Si termina con código `0`, el guion escribe en stdout una sola línea JSON con `kid` y `publica`. Para ver solo esa línea sin el encabezado de npm, usá `npm run --silent generar-llaves -- <archivo>`. No imprime la privada ni los secretos. Podés comprobar los permisos con `ls -l <archivo>`: el archivo debe aparecer como `-rw-------`, sin tener que mostrar su contenido.
 
-El guion escribe y cierra el archivo en un subdirectorio temporal privado junto al destino antes de publicarlo mediante un enlace duro. Usá un sistema de archivos que admita enlaces duros. Si falla la escritura, no se publica un archivo parcial: el guion limpia el temporal y podés reintentar en la misma ruta.
+El guion escribe y cierra el archivo en un subdirectorio temporal privado junto al destino antes de publicarlo mediante un enlace duro. Usá un sistema de archivos que admita enlaces duros. Si falla la escritura, no se publica un archivo parcial: el guion intenta limpiar el temporal y podés reintentar en la misma ruta.
 
-Si falta el argumento o se pasa más de uno, escribe `Uso: npm run generar-llaves -- <archivo>` en stderr. Si la ruta ya existe (incluso si es un enlace simbólico), escribe `El archivo de llaves ya existe; no se modificó.`: no sobrescribe el archivo, aunque se ejecuten dos guiones a la vez. Ante otros errores (por ejemplo, si falta el directorio), escribe `No se pudo crear el archivo de llaves.`. Todos esos rechazos salen con código `1` y sin salida del guion en stdout. Para comprobar estos casos sin generar llaves de uso real, ejecutá `node --test test/generar-llaves.test.mjs`. La prueba de escritura parcial requiere `prlimit` en Linux.
+Si falta el argumento o se pasa más de uno, escribe `Uso: npm run generar-llaves -- <archivo>` en stderr. Si la ruta ya está ocupada, por ejemplo por un archivo, un enlace simbólico o un directorio, escribe `El archivo de llaves ya existe; no se modificó.`: no sobrescribe el destino, aunque se ejecuten dos guiones a la vez. Ante otros errores (por ejemplo, si falta el directorio padre), escribe `No se pudo crear el archivo de llaves.`. Esos rechazos salen con código `1` y sin salida del guion en stdout. Un fallo de limpieza no cambia el motivo de rechazo.
+
+`No se pudo crear el archivo de llaves.` también puede indicar que falló la limpieza **después** de publicar el archivo completo con permisos `0600`. En ese caso también sale con código `1` y sin stdout del guion. Antes de reintentar, comprobá si existe el destino sin mostrar su contenido. Si existe, conservalo: no lo borres, edites ni trunques.
+
+Una limpieza fallida puede dejar un subdirectorio privado `.suti-llaves-*`, incluso si el destino ya estaba ocupado. Solo si identificás el subdirectorio de esa ejecución, eliminá su entrada temporal `llaves.json` si existe y retirá el subdirectorio una vez vacío. Si hubo publicación, la entrada temporal es otro enlace duro al mismo archivo, no una copia; si hubo una colisión, contiene llaves no publicadas. No edites ni trunques el temporal: quitá solo su entrada.
+
+Para comprobar estos casos sin generar llaves de uso real, ejecutá `node --test test/generar-llaves.test.mjs`. La prueba de escritura parcial requiere `prlimit` en Linux.
 
 ## Almacenes y renovación
 
