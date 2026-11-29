@@ -115,7 +115,7 @@ test('SQLite confirma atómicamente solo la familia conocida, del usuario y dent
   assert.equal(almacen.confirmarCierre(cierre, reloj), null);
 });
 
-test('S47 SQLite: otra conexión recupera sin girar ni extender el vencimiento y respeta el cierre', async (t) => {
+test('S47 SQLite: otra conexión respeta la gracia, el pase original, el vencimiento y el cierre', async (t) => {
   const sqlite = await preparar(t);
   if (!sqlite) return;
   const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
@@ -151,17 +151,28 @@ test('S47 SQLite: otra conexión recupera sin girar ni extender el vencimiento y
   const vence = await entrar();
   const cerrada = await entrar();
   const fin = ahora + 30 * 86_400_000;
+  const giro = await a('renovar', {}, cerrada.cookies);
+  assert.equal(giro.status, 200);
+  const nueva = giro.headers.getSetCookie()[0].split(';', 1)[0];
+  async function noConfirmada({ intento, cookies }) {
+    const res = await b('renovar', { intento }, cookies);
+    assert.equal(res.status, 409);
+    assert.deepEqual(res.headers.getSetCookie(), []);
+    assert.equal(await res.text(), '{"motivo":"ingreso-no-confirmado"}');
+  }
+  ahora += 9_999;
+  await noConfirmada(cerrada);
+  const repetida = await b('renovar', {}, cerrada.cookies);
+  assert.equal(repetida.status, 200);
+  assert.deepEqual(repetida.headers.getSetCookie(), giro.headers.getSetCookie());
+  assert.equal(await repetida.text(), await giro.text());
+  cerrada.cookies = `${nueva}; ${cerrada.cookies.split('; ')[1]}`;
+  ahora = vence.vence * 1_000;
+  await noConfirmada(vence);
   ahora = fin - 1;
-  const recuperada = await b('renovar', { intento: vence.intento }, vence.cookies);
-  assert.equal(recuperada.status, 200);
-  assert.equal(recuperada.headers.get('Cache-Control'), 'no-store');
-  assert.deepEqual(recuperada.headers.getSetCookie(), []);
-  const { pase, vence: nuevoVencimiento, ...otros } = await recuperada.json();
-  assert.equal(nuevoVencimiento, Math.floor(ahora / 1000) + 900);
-  assert.deepEqual(otros, {});
-  const familia = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).familia;
-  assert.equal(familia(pase), familia(vence.pase));
+  await noConfirmada(vence);
 
+  const familia = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url')).familia;
   const cierre = await a('cerrar', {}, cerrada.cookies);
   assert.equal(cierre.status, 200);
   assert.equal(await cierre.text(), JSON.stringify({ estado: 'cerrado', familia: familia(cerrada.pase) }));

@@ -237,9 +237,57 @@ test('S47: una huella sin autenticar no liga un intento a la sesión de una redi
   assert.notEqual(familia((await legitima.json()).pase), familia(a.pase));
 });
 
-test('S47: el vínculo sobrevive al giro normal, la gracia repite el pase y el replay revoca al límite', async () => {
+const noConfirmada = { motivo: 'ingreso-no-confirmado' };
+
+test('S47 R1-001: recuperaciones repetidas conservan el pase original', async () => {
   const e = entorno();
   const a = await entrarEnVentana(e);
+  const pedir = () => e.post('renovar', { intento: a.intento }, `${a.cookie}; ${a.vinculo}`);
+  const original = { pase: a.pase, vence: a.vence };
+  await recuperacion(await pedir(), 200, original);
+  instante += 1_000;
+  await recuperacion(await pedir(), 200, original);
+  instante = a.vence * 1_000 - 1;
+  await recuperacion(await pedir(), 200, original);
+});
+
+test('S47 R1-001: al exp original se rechaza solo la recuperación', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  instante = a.vence * 1_000;
+  await recuperacion(await e.post('renovar', { intento: a.intento }, `${a.cookie}; ${a.vinculo}`), 409, noConfirmada);
+  const giro = await e.post('renovar', {}, a.cookie);
+  assert.equal(giro.status, 200);
+  assert.notEqual(parCookie(giro), a.cookie);
+  assert.equal(familia((await giro.json()).pase), familia(a.pase));
+});
+
+test('S47 R1-001: recuperar usa el kid original y falla sin su privada', async () => {
+  const almacen = crearAlmacenMemoria();
+  const a = await entrarEnVentana(entorno(undefined, {}, almacen));
+  const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const nueva = { kid: 'prueba-2', privada: par.privateKey, publica: par.publicKey };
+  const instancia = (anterior) => entorno(undefined, { sesion: { ...configuracion().sesion,
+    almacen, firma: nueva, anteriores: [anterior] } });
+  const pedir = (e, vinculo = a.vinculo) => e.post('renovar', { intento: a.intento }, `${a.cookie}; ${vinculo}`);
+  const e = instancia(firma);
+  await recuperacion(await pedir(e), 200, { pase: a.pase, vence: a.vence });
+  const partes = a.vinculo.split('.');
+  for (const [indice, valor] of [[2, String(a.vence - 899)], [3, nueva.kid]]) {
+    await recuperacion(await pedir(e, partes.with(indice, valor).join('.')), 409, noConfirmada);
+  }
+  const sinPrivada = instancia({ kid: firma.kid, publica: firma.publica });
+  await recuperacion(await pedir(sinPrivada), 409, noConfirmada);
+  const giro = await sinPrivada.post('renovar', {}, a.cookie);
+  assert.equal(giro.status, 200);
+  assert.notEqual(parCookie(giro), a.cookie);
+  assert.equal(familia((await giro.json()).pase), familia(a.pase));
+});
+
+test('S47 R4-001: la gracia rechaza recuperar una cookie retirada pero repite el giro ordinario', async () => {
+  const e = entorno();
+  const a = await entrarEnVentana(e);
+  const otra = await entrarEnVentana(e);
   const renovar = (cookie, cuerpo = { intento: a.intento }) => e.post('renovar', cuerpo, `${cookie}; ${a.vinculo}`);
   instante += 1_000;
   const giro = await renovar(a.cookie, {});
@@ -247,18 +295,16 @@ test('S47: el vínculo sobrevive al giro normal, la gracia repite el pase y el r
   assert.equal(giro.headers.getSetCookie().length, 1);
   const nueva = parCookie(giro);
   assert.notEqual(nueva, a.cookie);
-  const original = await giro.json();
-  assert.equal(original.vence, a.vence + 1);
-  assert.equal(familia(original.pase), familia(a.pase));
+  const original = await giro.text();
   instante += 9_999;
-  await recuperacion(await renovar(a.cookie), 200, original);
-  const vigente = await renovar(nueva);
-  const datos = await vigente.clone().json();
-  assert.deepEqual(Object.keys(datos).sort(), ['pase', 'vence']);
-  assert.equal(familia(datos.pase), familia(a.pase));
-  assert.equal(datos.vence, original.vence + 9);
-  await recuperacion(vigente, 200, datos);
+  await recuperacion(await renovar(a.cookie), 409, noConfirmada);
+  const repetida = await renovar(a.cookie, {});
+  assert.equal(repetida.status, 200);
+  assert.deepEqual(repetida.headers.getSetCookie(), giro.headers.getSetCookie());
+  assert.equal(await repetida.text(), original);
   instante++;
+  await recuperacion(await e.post('renovar', { intento: otra.intento }, `${a.cookie}; ${otra.vinculo}`), 409, noConfirmada);
+  await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence });
   const invalida = { motivo: 'sesion-invalida' };
   await recuperacion(await renovar(a.cookie), 401, invalida);
   await recuperacion(await renovar(nueva), 401, invalida);

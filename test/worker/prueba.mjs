@@ -65,6 +65,7 @@ export default {
     exigir(cookies.length === 3, 'No se conservaron los tres campos Set-Cookie');
     const cookie = cookies.filter((valor) => !valor.startsWith('__Host-suti-nonce-'))
       .map((valor) => valor.split(';', 1)[0]).join('; ');
+    instante += 1_000;
     const recuperada = await post('renovar', { intento: nonce }, cookie);
     exigir(recuperada.status === 200 && recuperada.headers.getSetCookie().length === 0, 'La recuperación no debe girar ni emitir cookies');
     exigir(await recuperada.text() === await entrada.text(), 'No se recuperó el pase de la sesión de ventana');

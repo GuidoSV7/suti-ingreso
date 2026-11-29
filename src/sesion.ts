@@ -4,7 +4,7 @@ import {
   aleatorio, base64url, cifrarCorreo, deBase64url, huellaSecreto, huellaSub, importarCorreo, importarHmac,
   instante, leerSecreto, materialClave, secretoSucesor, utf8,
 } from './cripto-sesion.js';
-import { emitirPase, prepararFirma, serializarExtra } from './pase.js';
+import { emitirPase, PLAZO_PASE_SEG, prepararFirma, serializarExtra } from './pase.js';
 import type { DatosExtra, Jwks, LlaveAnterior, LlaveFirma, VerificacionPase } from './pase.js';
 
 export interface ConfigSesion {
@@ -42,8 +42,8 @@ function esIdentificador(valor: unknown): valor is string {
   return typeof valor === 'string' && valor.length === 22 && deBase64url(valor)?.length === 16;
 }
 
-function datosVinculo(familia: string, intento: string) {
-  return utf8(`suti:recuperar:intento:v1\0${familia}\0${intento}`);
+function datosVinculo(metadatos: string, intento: string) {
+  return utf8(`suti:recuperar:intento:v2\0${metadatos}\0${intento}`);
 }
 
 /** Recibe una identidad que ya verificó el llamador; no valida comprobantes de Google. */
@@ -97,11 +97,14 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const ahora = leerReloj();
       const familia = { usuario, extra, familia: base64url(aleatorio(16)), vence: ahora + PLAZO_RENOVACION_MS };
       const pase = await emitirPase(datosRenovacion(familia, activa.kid, ahora), firma.privadas.get(activa.kid)!);
-      const mac = intento === undefined ? undefined
-        : await crypto.subtle.sign('HMAC', claves.claveRenovacion, datosVinculo(familia.familia, intento));
+      let vinculoIntento: string | undefined;
+      if (intento !== undefined) {
+        const metadatos = `v2.${familia.familia}.${pase.vence - PLAZO_PASE_SEG}.${activa.kid}`;
+        const mac = await crypto.subtle.sign('HMAC', claves.claveRenovacion, datosVinculo(metadatos, intento));
+        vinculoIntento = `${metadatos}.${base64url(new Uint8Array(mac))}`;
+      }
       if (!await almacen.crearFamilia(familia, huellaInicial)) throw new Error('La persona ya no existe');
-      return { ...pase, secreto: base64url(secreto),
-        ...(mac && { vinculoIntento: `${familia.familia}.${base64url(new Uint8Array(mac))}` }) };
+      return { ...pase, secreto: base64url(secreto), ...(vinculoIntento && { vinculoIntento }) };
     },
     async renovar(secreto) {
       const anterior = leerSecreto(secreto);
@@ -117,15 +120,23 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
     },
     async recuperar(secreto, intento, vinculo) {
       const bytes = leerSecreto(secreto);
-      if (!bytes || !esIdentificador(intento) || vinculo.length !== 66) return 'ingreso-no-confirmado';
-      const [familia, etiqueta] = vinculo.split('.', 2);
-      const mac = etiqueta?.length === 43 && deBase64url(etiqueta);
-      if (!esIdentificador(familia) || !mac) return 'ingreso-no-confirmado';
+      if (!bytes || !esIdentificador(intento)) return 'ingreso-no-confirmado';
+      const partes = /^v2\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,12})\.([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{43})$/.exec(vinculo);
+      if (!partes || partes[0] !== vinculo) return 'ingreso-no-confirmado';
+      const [, familia, iat, kid, etiqueta] = partes;
+      const mac = deBase64url(etiqueta);
+      const emitido = Number(iat) * 1_000;
+      const vence = emitido + PLAZO_PASE_SEG * 1_000;
+      if (!esIdentificador(familia) || !mac || !Number.isSafeInteger(vence)) return 'ingreso-no-confirmado';
       const { claveRenovacion } = await secretosListos();
-      if (!await crypto.subtle.verify('HMAC', claveRenovacion, mac, datosVinculo(familia, intento))) return 'ingreso-no-confirmado';
-      const firma = await firmaLista();
-      const datos = await almacen.recuperar(await huellaSecreto(bytes), familia, leerReloj, activa.kid);
-      return datos && datos !== 'ingreso-no-confirmado' ? firmarRenovacion(datos, firma) : datos;
+      const metadatos = vinculo.slice(0, vinculo.lastIndexOf('.'));
+      if (!await crypto.subtle.verify('HMAC', claveRenovacion, mac, datosVinculo(metadatos, intento))) return 'ingreso-no-confirmado';
+      const datos = await almacen.recuperar(await huellaSecreto(bytes), familia, leerReloj, kid);
+      if (!datos || datos === 'ingreso-no-confirmado') return datos;
+      const privada = (await firmaLista()).privadas.get(kid);
+      if (!privada || leerReloj() >= vence) return 'ingreso-no-confirmado';
+      const pase = await emitirPase({ ...datos, kid, emitido }, privada);
+      return leerReloj() < vence ? pase : 'ingreso-no-confirmado';
     },
     async cerrar(secreto) {
       const bytes = leerSecreto(secreto);

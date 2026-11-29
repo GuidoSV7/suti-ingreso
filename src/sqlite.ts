@@ -100,7 +100,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
       const ahora = reloj();
       switch (decidirRenovacion(fila, ahora)) {
         case 'rechazar': return null;
-        case 'repetir': return datosRenovacion(fila, fila.kid!, fila.retirado!);
+        case 'repetir': return 'familia' in operacion ? 'ingreso-no-confirmado' : datosRenovacion(fila, fila.kid!, fila.retirado!);
         case 'revocar': revocar.run(fila.familia, null); return null;
         case 'girar':
           if ('sucesora' in operacion) {

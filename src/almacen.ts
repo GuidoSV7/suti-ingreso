@@ -28,7 +28,7 @@ export interface DatosRenovacion {
 }
 
 export type ObjetivoCierre = { huella: string } | { familia: string; usuario: string; hasta: number };
-/** null: familia confirmada pero inválida; ingreso-no-confirmado: no se comprobó el vínculo. */
+/** null: familia confirmada pero inválida; ingreso-no-confirmado: no se pudo recuperar el ingreso. */
 export type ResultadoRecuperacion<T> = T | null | 'ingreso-no-confirmado';
 export type OperacionRenovacion = { sucesora: string } | { familia: string };
 
@@ -40,7 +40,7 @@ export interface AlmacenSesion {
   crearFamilia(familia: FamiliaNueva, huella: string): Pendiente<boolean>;
   /** Gira, repite o revoca. Lee el reloj síncrono dentro de la operación, después de obtener exclusividad. Nunca recibe el secreto. */
   rotar(huella: string, sucesora: string, reloj: () => number, kid: string): Pendiente<DatosRenovacion | null>;
-  /** Comprueba la familia antes de aplicar las reglas de renovación, sin girar ni extender su plazo. */
+  /** Comprueba la familia y exige la huella activa, sin girar ni extender el plazo. */
   recuperar(huella: string, familia: string, reloj: () => number, kid: string): Pendiente<ResultadoRecuperacion<DatosRenovacion>>;
   /** Revoca la familia de cualquier huella conocida, incluso retirada. Es idempotente. */
   cerrar(huella: string): Pendiente<void>;
@@ -90,7 +90,7 @@ export function crearAlmacenMemoria(): AlmacenSesion {
     const { familia, giro } = anterior;
     switch (decidirRenovacion({ ...familia, retirado: giro?.emitido ?? null }, ahora)) {
       case 'rechazar': return null;
-      case 'repetir': return { ...giro! };
+      case 'repetir': return 'familia' in operacion ? 'ingreso-no-confirmado' : { ...giro! };
       case 'revocar': revocar(familia); return null;
       case 'girar': {
         const datos = datosRenovacion(familia, kid, ahora);
