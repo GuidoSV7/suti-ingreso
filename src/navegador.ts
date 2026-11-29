@@ -191,6 +191,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   const entradas = new Set<(pase: string) => void>();
   const salidas = new Set<() => void>();
   const esperando = new Set<() => void>();
+  const recuperaciones = new Set<AbortController>();
   const familiasCerradas = new Map<string, number>();
   const locks = navigator.locks;
   let canal: BroadcastChannel | undefined;
@@ -208,7 +209,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   let ultimoEstado = -1;
   let ultimoCierre = -1;
   let resultadoPropio: Aviso | undefined;
-  let consulta: Consulta | undefined;
+  let consulta: (Consulta & { soloEspera: boolean }) | undefined;
   let demora = 1000;
   let proxima = 0;
   let renovarDesde = 0;
@@ -255,13 +256,25 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     // las demás pestañas pueden tomar el turno sin depender de ella.
     proxima = hora && !propia ? hora + esperaPar : hora;
     cancelarAlarma = proxima && !vida.signal.aborted && !cierre && !invalidada
-      ? programar(proxima, () => { void renovar(); }) : undefined;
+      ? programar(proxima, () => {
+        // Respetar también la espera que el sondeo pudo conocer antes que la renovación ordinaria.
+        if (recuperaciones.size && proxima <= renovarDesde) agendar(Math.max(Date.now(), renovarDesde) + esperaPar);
+        else void renovar();
+      }) : undefined;
+  }
+
+  function recordarEspera(aviso: Aviso): void {
+    if (aviso.tipo === 'esperar') renovarDesde = Math.max(renovarDesde, aviso.desde);
+  }
+
+  function cancelarRecuperaciones(): void {
+    for (const control of recuperaciones) control.abort();
   }
 
   function aplicar(aviso: Aviso, propio: boolean): void {
     const definitivo = aviso.tipo === 'cerrado' || aviso.tipo === 'invalida';
     if (vida.signal.aborted) return;
-    if (aviso.tipo === 'esperar') renovarDesde = Math.max(renovarDesde, aviso.desde);
+    recordarEspera(aviso);
     const familia = aviso.tipo === 'renovado' || aviso.tipo === 'ingreso' ? familiaDe(aviso.valor.pase) : undefined;
     if (familia || aviso.tipo === 'cerrado') {
       const ahora = momento();
@@ -314,6 +327,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
       const contenedor = aviso.tipo === 'cerrado' ? boton?.contenedor : undefined;
       if (aviso.tipo === 'cerrado') {
         ultimoPase = undefined;
+        cancelarRecuperaciones();
         if (contenedor) quitarBoton();
       }
       actual = undefined;
@@ -339,7 +353,10 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     } else if (tipo === 'resultado') {
       if (!consulta || id !== consulta.id) return;
       const aviso = leerAviso(dato);
-      if (aviso && reutilizable(aviso, consulta.arranque)) aplicar(aviso, false);
+      if (aviso && reutilizable(aviso, consulta.arranque)) {
+        if (consulta.soloEspera) recordarEspera(aviso);
+        else aplicar(aviso, false);
+      }
     } else {
       const aviso = leerAviso(data);
       if (aviso && (aviso.tipo === 'cerrado' || aviso.tipo === 'invalida' || reutilizable(aviso, !actual))) {
@@ -352,10 +369,10 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     aplicar(aviso, true);
   }
 
-  async function consultarPar(arranque: boolean, vigente: () => boolean): Promise<void> {
+  async function consultarPar(arranque: boolean, vigente: () => boolean, soloEspera = false): Promise<void> {
     if (!canal) return;
     const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
-    consulta = { id, arranque };
+    consulta = { id, arranque, soloEspera };
     // El lock puede estar libre aunque el aviso anterior siga en cola. Preguntar
     // bajo el lock impide que otro pedido se adelante durante la consulta.
     if (enviar({ tipo: 'consultar', id, arranque }) && vigente()) {
@@ -425,21 +442,18 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     }
   }
 
-  function renovar(explicita = false, intento?: string): Promise<string | null> {
-    const desdeCookie = !!intento;
-    if (vida.signal.aborted || cierre || (invalidada && !explicita)) {
-      return Promise.resolve(desdeCookie ? null : obtenerPase());
-    }
+  function renovar(explicita = false, forzar = explicita && recuperaciones.size > 0): Promise<string | null> {
+    if (vida.signal.aborted || cierre || (invalidada && !explicita)) return Promise.resolve(obtenerPase());
     if (renovacion) {
       const era = epoca;
-      return desdeCookie || (invalidada && explicita) || (!explicita && revalidando)
-        ? renovacion.then(() => era === epoca ? renovar(explicita, intento) : null) : renovacion;
+      return (explicita && invalidada) || (forzar && !revalidando) || (!explicita && revalidando)
+        ? renovacion.then(() => era === epoca ? renovar(explicita, forzar) : null) : renovacion;
     }
-    if (!desdeCookie && Date.now() < proxima) return Promise.resolve(obtenerPase());
-    const revalidar = invalidada || desdeCookie;
+    if (Date.now() < (forzar ? renovarDesde : proxima)) return Promise.resolve(obtenerPase());
+    const revalidar = invalidada || forzar;
     if (revalidar) {
-      // Después de un 401 la cookie puede haber cambiado por una redirección.
-      // Verificarla en el servidor, sin reutilizar avisos ni resultados en cola.
+      // La cookie puede haber cambiado después de un 401 o durante un sondeo.
+      // Consultarla sin reutilizar avisos ni resultados en cola.
       const ahora = momento();
       ultimoAviso = Math.max(ultimoAviso, ahora);
       ultimoEstado = Math.max(ultimoEstado, ahora);
@@ -449,39 +463,61 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     const era = epoca;
     const vio = revision;
     const arranque = !actual;
-    const vigente = () => !vida.signal.aborted && !cierre && (!invalidada || desdeCookie) && epoca === era;
-    const turno = () => vigente() && (desdeCookie ? Date.now() >= renovarDesde : revision === vio);
-    let enviado = false;
-    const ejecutar = async () => {
-      let recuperado: string | null = null;
+    const vigente = () => !vida.signal.aborted && !cierre && !invalidada && epoca === era;
+    const turno = () => vigente() && (forzar ? Date.now() >= renovarDesde : revision === vio);
+    renovacion = encolar(async () => {
       await conCandado(async () => {
-        if (!revalidar || desdeCookie) await consultarPar(arranque, turno);
+        if (!revalidar) await consultarPar(arranque, turno);
         if (!turno()) return;
-        enviado = true;
-        const r = await pedir('renovar', intento ? { intento } : {}, leerPase);
+        const r = await pedir('renovar', {}, leerPase);
         if (!vigente()) return;
         const horaAviso = momento();
-        if (r.tipo === 'ok') {
-          const anterior = actual;
-          publicar(avisoPase('renovado', r.valor));
-          if (desdeCookie && obtenerPase() === r.valor.pase
-            && (!anterior || familiaDe(anterior.pase) !== familiaDe(r.valor.pase))) {
-            recuperado = r.valor.pase;
-            if (anterior) emitir(entradas, recuperado);
-          }
-        } else if (r.tipo === 'invalida') publicar({ tipo: 'invalida', momento: horaAviso });
-        else if (!desdeCookie || r.tipo !== 'rechazada') publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
+        if (r.tipo === 'ok') publicar(avisoPase('renovado', r.valor));
+        else if (r.tipo === 'invalida') publicar({ tipo: 'invalida', momento: horaAviso });
+        else publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
       }, turno);
-      return desdeCookie ? recuperado : obtenerPase();
-    };
-    renovacion = (async () => {
-      for (;;) {
-        while (desdeCookie && vigente() && !turno()) await esperar(renovarDesde, vida.signal, true);
-        const pase = await encolar(ejecutar);
-        if (!desdeCookie || enviado || !vigente()) return pase;
-      }
-    })().finally(() => { renovacion = undefined; revalidando = false; });
+      return obtenerPase();
+    }).finally(() => { renovacion = undefined; revalidando = false; });
     return renovacion;
+  }
+
+  async function recuperar(intento: string, era: number): Promise<boolean> {
+    const control = new AbortController();
+    recuperaciones.add(control);
+    const vigente = () => !control.signal.aborted;
+    const turno = () => vigente() && Date.now() >= renovarDesde;
+    let confirmada = false;
+    const intentar = async (): Promise<Respuesta<Pase>> => {
+      while (vigente()) {
+        if (!turno()) {
+          await esperar(renovarDesde, control.signal, true);
+          continue;
+        }
+        let resultado: Respuesta<Pase> | undefined;
+        await encolar(() => conCandado(async () => {
+          await consultarPar(!actual, turno, true);
+          if (!turno()) return;
+          resultado = await pedir('renovar', { intento }, leerPase);
+          // Un cierre remoto detiene los reintentos, no una respuesta ya enviada de otra familia.
+          if (resultado.tipo !== 'ok' || vida.signal.aborted || era !== epoca) return;
+          const anterior = actual;
+          publicar(avisoPase('ingreso', resultado.valor));
+          confirmada = obtenerPase() === resultado.valor.pase;
+          if (confirmada && anterior && familiaDe(anterior.pase) !== familiaDe(resultado.valor.pase)) {
+            emitir(entradas, resultado.valor.pase);
+          }
+        }, turno));
+        if (resultado) return resultado;
+      }
+      return { tipo: 'rechazada' };
+    };
+    try {
+      // Un rechazo del intento no dice nada sobre la sesión de otra familia.
+      await reintentar(intentar, vigente, control.signal);
+      return confirmada;
+    } finally {
+      recuperaciones.delete(control);
+    }
   }
 
   async function reintentar<T>(pedido: () => Promise<Respuesta<T>>, vigente: () => boolean,
@@ -534,25 +570,25 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         usado = true;
         const era = epoca;
         const habilitado = () => vigente() && Date.now() < vence && Date.now() >= ventanaDesde;
-        const operacion = { incierta: false, confirmada: false, reintentarDesde: 0 };
+        let resultado: Respuesta<Pase> | undefined;
         await encolar(() => conCandado(async () => {
-          const intento = await pedir('ventana', { credential }, leerPase);
-          if (intento.tipo === 'reintentar' && intento.limitado) ventanaDesde = operacion.reintentarDesde = fechaProxima(intento.desde, 1000);
+          resultado = await pedir('ventana', { credential }, leerPase);
+          if (resultado.tipo === 'reintentar' && resultado.limitado) {
+            ventanaDesde = Math.max(ventanaDesde, fechaProxima(resultado.desde, 1000));
+          }
           // Remontar cancela callbacks no enviados, no un ingreso ya enviado.
           if (vida.signal.aborted || era !== epoca) return;
-          operacion.incierta = intento.tipo === 'reintentar';
-          operacion.confirmada = intento.tipo === 'ok';
-          if (intento.tipo === 'ok') publicar(avisoPase('ingreso', intento.valor));
-          else if (vigente() && intento.tipo === 'invalida') publicar({ tipo: 'invalida', momento: momento() });
+          if (resultado.tipo === 'ok') publicar(avisoPase('ingreso', resultado.valor));
+          else if (vigente() && resultado.tipo === 'invalida') publicar({ tipo: 'invalida', momento: momento() });
         }, habilitado));
         if (vida.signal.aborted || era !== epoca) return;
-        if (operacion.incierta) {
-          const recuperado = operacion.reintentarDesde ? null : await iniciar(r.valor);
+        let confirmada = resultado?.tipo === 'ok';
+        if (resultado?.tipo === 'reintentar') {
+          confirmada = !resultado.limitado && await recuperar(r.valor, era);
           if (!vigente() || era !== epoca) return;
-          if (!recuperado) { await remontar(contenedor); return; }
-          operacion.confirmada = true;
+          if (!confirmada) { await remontar(contenedor); return; }
         }
-        if (vigente()) contenedor.textContent = operacion.confirmada ? '' : 'No se pudo entrar con Google. Volvé a mostrar el botón.';
+        if (vigente()) contenedor.textContent = confirmada ? '' : 'No se pudo entrar con Google. Volvé a mostrar el botón.';
       } });
     }
     gis.renderButton(contenedor, { type: 'standard' });
@@ -569,6 +605,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     let confirmado = false;
     quitarBoton();
     epoca++;
+    cancelarRecuperaciones();
     despertar();
     cancelarAlarma?.();
     const control = new AbortController();
@@ -608,6 +645,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   function disponer(): void {
     if (vida.signal.aborted) return;
     vida.abort();
+    cancelarRecuperaciones();
     quitarBoton();
     cancelarAlarma?.();
     canal?.close();
@@ -620,17 +658,13 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     salidas.clear();
   }
 
-  function iniciar(intento?: string): Promise<string | null> {
-    return renovar(true, intento);
-  }
-
   async function remontar(contenedor: HTMLElement): Promise<void> {
     try { await mostrarBoton(contenedor); }
     catch { /* mostrarBoton conserva el aviso del navegador no compatible. */ }
   }
 
   return {
-    mostrarBoton, iniciar: () => iniciar(), obtenerPase,
+    mostrarBoton, iniciar: () => renovar(true), obtenerPase,
     alEntrar: (fn) => vida.signal.aborted ? () => {} : suscribir(entradas, fn),
     alSalir: (fn) => vida.signal.aborted ? () => {} : suscribir(salidas, fn),
     cerrar, disponer,

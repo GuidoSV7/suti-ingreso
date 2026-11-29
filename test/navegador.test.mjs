@@ -646,6 +646,119 @@ for (const espera of ['local', 'remota', 'ninguna']) test(`T11 corrección: espe
   comprobarPedido(e.pedidos.at(-2), 'https://app.example/ingreso/renovar', { intento: 'uno' });
 });
 
+for (const status of [401, 409]) test(`T17: un ${status} del intento no invalida otra sesión`, async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente();
+  const otra = paseDe('otra', familiaB), salidas = [];
+  for (const c of [a, b]) c.alSalir(() => salidas.push('salió'));
+  e.poner(pase(otra), respuesta({ nonce: 'uno' }), () => { throw new TypeError('sin red'); },
+    status === 401 ? invalida() : respuesta({ motivo: 'ingreso-no-confirmado' }, 409), respuesta({ nonce: 'dos' }));
+  assert.equal(await iniciarCoordinado(e, a), otra);
+  await e.entregar();
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100); await ingreso;
+  await e.entregar();
+  assert.deepEqual([a.obtenerPase(), b.obtenerPase(), salidas], [otra, otra, []]);
+  assert.deepEqual(e.pedidos.slice(1).map(({ cuerpo }) => cuerpo), [
+    { modo: 'ventana' }, { credential: 'comprobante' }, { intento: 'uno' }, { modo: 'ventana' },
+  ]);
+  assert.equal(e.configuraciones.at(-1).nonce, 'dos');
+});
+
+test('T17: iniciar en paralelo espera su propia consulta a la cookie, no la respuesta del intento', async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente();
+  const intento = diferida(), ordinaria = diferida(), entradas = [];
+  const viejo = paseDe('viejo'), recuperado = paseDe('recuperado', familiaB), actual = paseDe('actual', familiaB);
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(pase(viejo), respuesta({ nonce: 'uno' }), () => { throw new TypeError('sin red'); },
+    () => intento.promise, () => ordinaria.promise);
+  assert.equal(await iniciarCoordinado(e, b), viejo); // Se demora su aviso a A.
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  let resultado;
+  const inicioManual = a.iniciar().then((valor) => { resultado = valor; });
+  await e.entregar(({ dato }) => dato.tipo === 'renovado');
+  assert.deepEqual([a.obtenerPase(), entradas, resultado, e.pedidos.length], [null, [], undefined, 4]);
+  intento.resolve(pase(recuperado)); await ingreso;
+  await vaciar();
+  assert.equal(resultado, undefined);
+  assert.equal(e.pedidos.length, 5);
+  comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', {});
+  ordinaria.resolve(pase(actual)); await inicioManual;
+  assert.deepEqual([resultado, a.obtenerPase(), entradas], [actual, actual, [recuperado]]);
+});
+
+test('T17: el sondeo acota el cuerpo y reintenta el mismo nonce sin ocupar la cola ni el candado', async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente();
+  const cuerpo = diferida(), entradas = [], valor = paseDe('recuperado', familiaB);
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('sin red'); },
+    { status: 200, ok: true, json: () => cuerpo.promise }, invalida(), cerrado(),
+    respuesta({}, 503, { 'Retry-After': '3' }),
+    respuesta({}, 429, { 'Retry-After': new Date(inicio + 14_000).toUTCString() }),
+    () => { throw new TypeError('sin red'); }, pase(valor));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const { callback } = e.configuraciones[0], ingreso = callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  await e.avanzar(4_999);
+  assert.equal(e.pedidos[2].init.signal.aborted, false);
+  assert.equal(e.pedidos.length, 3);
+  await e.avanzar(1);
+  assert.equal(e.pedidos[2].init.signal.aborted, true);
+  assert.deepEqual([e.pedidos.length, e.botones.length, entradas], [3, 1, []]);
+  assert.equal(await a.iniciar(), null);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', {});
+  await cerrarConfirmado(b);
+  comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/cerrar', {});
+  // Hasta cada límite no se hace un POST, aunque el lock ya esté libre.
+  for (const [espera, cantidad] of [[1_000, 5], [3_000, 6], [4_700, 7], [8_000, 8]]) {
+    await e.avanzar(espera - 1);
+    assert.equal(e.pedidos.length, cantidad);
+    await e.avanzar(101); // El turno incluye hasta 100 ms de consulta a las otras pestañas.
+    assert.equal(e.pedidos.length, cantidad + 1);
+    comprobarPedido(e.pedidos.at(-1), 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  }
+  await ingreso;
+  cuerpo.resolve(await pase(paseDe('tarde')).json()); await vaciar();
+  await callback({ credential: 'comprobante' });
+  assert.deepEqual([a.obtenerPase(), entradas, e.pedidos.length, e.botones.length], [valor, [valor], 9, 1]);
+  comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential: 'comprobante' });
+});
+
+for (const fin of ['cierre local', 'cierre remoto', 'disponer']) test(`T17: ${fin} cancela la espera del sondeo`, async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente();
+  const anterior = paseDe('anterior'), eventos = [];
+  e.poner(pase(anterior), respuesta({ nonce: 'uno' }), () => { throw new TypeError('sin red'); },
+    respuesta({}, 503, { 'Retry-After': '10' }), cerrado(), respuesta({ nonce: 'dos' }));
+  assert.equal(await iniciarCoordinado(e, a), anterior);
+  await e.entregar();
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const { callback } = e.configuraciones[0];
+  let termino = false;
+  const ingreso = callback({ credential: 'comprobante' }).then(() => { termino = true; });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  assert.deepEqual([termino, a.obtenerPase(), eventos, e.pedidos.length], [false, anterior, [], 4]);
+  if (fin === 'disponer') a.disponer();
+  else {
+    await cerrarConfirmado(fin === 'cierre local' ? a : b);
+    comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/cerrar', { pase: anterior });
+    await e.entregar();
+  }
+  await vaciar();
+  assert.equal(termino, true, 'cancela sin esperar el Retry-After');
+  await ingreso;
+  await callback({ credential: 'no se debe enviar' });
+  await e.avanzar(10_000);
+  assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.alarmas.size],
+    fin === 'disponer' ? [null, [], 4, 1] : [null, ['salió'], 6, 0]);
+  if (fin !== 'disponer') assert.equal(e.configuraciones.at(-1).nonce, 'dos');
+});
+
 test('T11 corrección: 429 de ventana demora incluso el remontaje explícito sin sondear ni reenviar', async (t) => {
   const e = entorno(t), a = e.cliente(), contenedor = nodo();
   e.poner(respuesta({ nonce: 'uno' }), respuesta({}, 429, { 'Retry-After': '10' }), respuesta({ nonce: 'dos' }));
