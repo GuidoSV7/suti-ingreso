@@ -498,11 +498,11 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     const arranque = !actual;
     const vigente = () => !vida.signal.aborted && !cierre && !invalidada && epoca === era;
     const turno = () => vigente() && (revalidar || (!aplazarRenovacion() && revision === vio));
-    let consultar = true, enviado = false;
+    let enviado = false;
     const ejecutar = () => encolar(async () => {
       await conCandado(async () => {
-        if (consultar) await consultarPar(arranque, turno, revalidar);
-        consultar = false;
+        // Otra pestaña pudo recibir un Retry-After antes de cedernos este turno.
+        await consultarPar(arranque, turno, revalidar);
         if (!turno() || (revalidar && Date.now() < renovarDesde)) return;
         enviado = true;
         const r = await pedir('renovar', {}, leerPase);

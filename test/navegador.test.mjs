@@ -1465,7 +1465,53 @@ for (const conocido of [false, true]) test(`T17 corrección S48: iniciar tras in
   await e.avanzar(9_799);
   assert.equal(e.pedidos.length, 5);
   await e.avanzar(1);
+  assert.equal(e.pedidos.length, 5); // Al vencer el plazo se vuelve a consultar a las pestañas.
+  await e.avanzar(100);
   comprobarPedido(e.pedidos[5], 'https://app.example/ingreso/renovar', {});
   await vuelta;
   assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), entradas], [6, nuevo, nuevo, [nuevo]]);
+});
+
+for (const disponer of [false, true]) test(`T17 segundo plazo: iniciar vuelve a consultar al recobrar el candado${disponer ? ' y permite disponer' : ''}`, async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente(), c = e.cliente();
+  const [canalA] = e.canales;
+  const mensajes = t.mock.method(canalA, 'postMessage');
+  const viejo = paseDe('viejo'), nuevo = paseDe('vuelta', familiaB), eventos = [];
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  e.poner(invalida(), respuesta({}, 429, { 'Retry-After': '2' }), pase(viejo),
+    respuesta({}, 429, { 'Retry-After': '3' }), pase(nuevo));
+  assert.equal(await iniciarCoordinado(e, a), null);
+  assert.equal(await iniciarCoordinado(e, b), null);
+  let resultado;
+  const vuelta = a.iniciar().then((p) => { resultado = p; });
+  await vaciar(); await e.entregar(({ dato }) => dato.tipo === 'consultar' || dato.tipo === 'resultado');
+  await e.avanzar(1_800);
+  assert.equal(await iniciarCoordinado(e, c), viejo); // C obtiene el candado mientras A espera.
+  await e.avanzar(99);
+  assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), eventos], [3, undefined, null, []]);
+  await e.avanzar(101); // En el primer plazo, el temporizador de B toma el candado antes que A.
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', {});
+  assert.deepEqual([e.pedidos.length, b.obtenerPase()], [4, null]);
+  await e.avanzar(400); // A recupera el candado. No entregamos los avisos espontáneos de B ni de C.
+  const { id } = mensajes.mock.calls.at(-1).arguments[0];
+  const respuestas = [];
+  await e.entregar(({ otro, dato }) => {
+    if (dato.tipo === 'consultar') return true;
+    if (otro !== canalA || dato.tipo !== 'resultado') return false;
+    if (dato.id === id) respuestas.push(dato.aviso.tipo);
+    return true;
+  });
+  await e.avanzar(100);
+  assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), eventos], [4, undefined, null, []]);
+  assert.deepEqual(respuestas.sort(), ['esperar', 'renovado']);
+  b.disponer(); // El segundo plazo ya se conoce, sin depender de otro aviso de B.
+  if (disponer) a.disponer();
+  await e.avanzar(2_499);
+  assert.equal(e.pedidos.length, 4);
+  await e.avanzar(101); // Segundo vencimiento, más la consulta del nuevo turno.
+  if (!disponer) comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', {});
+  await vuelta;
+  assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), eventos],
+    disponer ? [4, null, null, []] : [5, nuevo, nuevo, [nuevo]]);
+  assert.deepEqual(e.pedidos.map(({ cuerpo }) => cuerpo), Array(disponer ? 4 : 5).fill({}));
 });
