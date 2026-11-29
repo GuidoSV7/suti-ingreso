@@ -1153,8 +1153,7 @@ for (const [familia, aplica] of [[familiaB, true], [familiaA, false]]) {
   });
 }
 
-test('sin coordinación: redirección B sobrevive al cierre A, incluso al entregar el cuerpo a destiempo', async (t) => {
-  const e = entorno(t);
+async function servidorConCookies() {
   const fake = await crearGoogleFalso({ ahora: () => Date.now() });
   const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
   const origen = 'https://app.example';
@@ -1176,15 +1175,20 @@ test('sin coordinación: redirección B sobrevive al cierre A, incluso al entreg
     }
     return r;
   }
-  async function login(modo, sub) {
-    const desafio = await post('nonce', { modo });
+  async function login(modo, sub, otroJar = jar) {
+    const desafio = await post('nonce', { modo }, otroJar);
     assert.equal(desafio.status, 200);
     const { nonce } = await desafio.json();
     const credential = await fake.comprobante({ cuerpo: { nonce, sub } });
-    return modo === 'ventana' ? post(modo, { credential }) : post(modo,
-      new URLSearchParams({ credential, g_csrf_token: 'prueba' }), jar, '; g_csrf_token=prueba');
+    return modo === 'ventana' ? post(modo, { credential }, otroJar) : post(modo,
+      new URLSearchParams({ credential, g_csrf_token: 'prueba' }), otroJar, '; g_csrf_token=prueba');
   }
-  const campo = '__Host-suti-renovacion';
+  return { fake, jar, post, login, campo: '__Host-suti-renovacion' };
+}
+
+test('sin coordinación: redirección B sobrevive al cierre A, incluso al entregar el cuerpo a destiempo', async (t) => {
+  const e = entorno(t);
+  const { jar, post, login, campo } = await servidorConCookies();
   assert.equal((await login('ventana', 'a')).status, 200);
   const a = e.cliente();
   e.poner(() => post('renovar', {}));
@@ -1329,4 +1333,107 @@ test('S48: una pestaña nueva consulta y respeta el 429 de /renovar aunque no oy
   await e.avanzar(101);
   comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', {});
   assert.deepEqual([e.pedidos.length, b.obtenerPase(), entradas], [4, valor, [valor]]);
+});
+
+const enGracia = () => respuesta({ motivo: 'renovacion-en-gracia' }, 409);
+
+for (const caso of ['sucesora', 'retirada', 'otra familia']) test(`T17 gracia: nueva lectura de la cookie ${caso}`, async (t) => {
+  const sondeos = [], eventos = [];
+  let original, retirada, sucesora, ajena;
+  const e = entorno(t, { porDefecto: async ({ url, cuerpo }) => {
+    const ruta = url.split('/').at(-1);
+    if (ruta === 'ventana') {
+      const entrada = await post(ruta, cuerpo);
+      assert.equal(entrada.status, 200);
+      original = await entrada.json();
+      retirada = jar.get(campo);
+      const jarGiro = new Map(jar);
+      const giro = await post('renovar', {}, jarGiro);
+      assert.equal(giro.status, 200);
+      sucesora = jarGiro.get(campo);
+      throw new TypeError('respuesta de ventana cortada');
+    }
+    if (ruta === 'renovar') {
+      if (sondeos.length >= 2) return respuesta({ motivo: 'ingreso-no-confirmado' }, 409);
+      const cookie = jar.get(campo);
+      const r = await post(ruta, cuerpo);
+      sondeos.push([cookie, r.status, await r.clone().text(), r.headers.getSetCookie()]);
+      if (sondeos.length === 1 && caso !== 'retirada') jar.set(campo, caso === 'sucesora' ? sucesora : ajena);
+      return r;
+    }
+    return post(ruta, cuerpo);
+  } });
+  const { fake, post, login, jar, campo } = await servidorConCookies();
+  if (caso === 'otra familia') {
+    const otroJar = new Map();
+    assert.equal((await login('redireccion', 'otra', otroJar)).status, 303);
+    ajena = otroJar.get(campo);
+  }
+  const a = e.cliente();
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const { nonce, callback } = e.configuraciones[0];
+  const credential = await fake.comprobante({ cuerpo: { nonce, sub: 'original' } });
+  await callback({ credential });
+  assert.ok(retirada && sucesora && retirada !== sucesora);
+  assert.deepEqual(sondeos, [[retirada, 409, '{"motivo":"renovacion-en-gracia"}', []],
+    caso === 'sucesora' ? [sucesora, 200, JSON.stringify(original), []]
+      : caso === 'retirada' ? [retirada, 409, '{"motivo":"renovacion-en-gracia"}', []]
+        : [ajena, 409, '{"motivo":"ingreso-no-confirmado"}', []]]);
+  comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential });
+  for (const p of e.pedidos.slice(2, 4)) comprobarPedido(p, 'https://app.example/ingreso/renovar', { intento: nonce });
+  // Ni el sondeo ni el remontaje cambian, revocan o reemplazan la cookie vigente.
+  const cookieVigente = caso === 'otra familia' ? ajena : caso === 'sucesora' ? sucesora : retirada;
+  assert.equal(jar.get(campo), cookieVigente);
+  assert.equal((await post('renovar', {}, new Map(jar))).status, 200);
+  await callback({ credential }); await e.avanzar(10_000);
+  if (caso === 'sucesora') {
+    assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.botones.length], [original.pase, [original.pase], 4, 1]);
+  } else {
+    comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+    assert.notEqual(e.configuraciones.at(-1).nonce, nonce);
+    assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.botones.length], [null, [], 5, 2]);
+  }
+  assert.equal(e.pedidos[2].init.signal.aborted, false);
+  assert.notEqual(e.pedidos[2].init.signal, e.pedidos[3].init.signal);
+});
+
+test('T17 gracia: la segunda lectura tiene su plazo de cinco segundos y su corte no abre una tercera', async (t) => {
+  const e = entorno(t), a = e.cliente(), primero = diferida(), segundo = diferida(), eventos = [];
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('respuesta cortada'); },
+    { status: 409, ok: false, json: () => primero.promise },
+    { status: 200, ok: true, json: () => segundo.promise }, respuesta({ nonce: 'dos' }));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(4_000);
+  primero.resolve(await enGracia().json()); await vaciar();
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  await e.avanzar(4_999);
+  assert.deepEqual([e.pedidos[3].init.signal.aborted, e.pedidos.length, a.obtenerPase(), eventos], [false, 4, null, []]);
+  await e.avanzar(1);
+  assert.equal(e.pedidos[3].init.signal.aborted, true);
+  comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  await ingreso;
+  segundo.resolve(await pase(paseDe('tarde')).json()); await e.avanzar(10_000);
+  assert.deepEqual([e.pedidos.length, e.configuraciones.at(-1).nonce, a.obtenerPase(), eventos], [5, 'dos', null, []]);
+});
+
+test('T17 gracia: si hay un enfriamiento conocido al recibir el conflicto no programa otra lectura', async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente(), pendiente = diferida();
+  e.poner(respuesta({}, 429, { 'Retry-After': '10' }), respuesta({ nonce: 'uno' }),
+    () => { throw new TypeError('respuesta cortada'); }, () => pendiente.promise, respuesta({ nonce: 'dos' }));
+  assert.equal(await iniciarCoordinado(e, b), null);
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  let termino = false;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' }).then(() => { termino = true; });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  await e.entregar(({ dato }) => dato.tipo === 'esperar');
+  pendiente.resolve(enGracia()); await vaciar();
+  comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.deepEqual([termino, e.pedidos.length, e.configuraciones.at(-1).nonce, a.obtenerPase()], [true, 5, 'dos', null]);
+  a.disponer(); b.disponer(); await ingreso;
+  await e.avanzar(10_000);
+  assert.equal(e.pedidos.length, 5);
 });

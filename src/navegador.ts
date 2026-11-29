@@ -25,7 +25,7 @@ type GIS = {
 };
 
 type Pase = { pase: string; vence: number };
-type Respuesta<T> = { tipo: 'ok'; valor: T } | { tipo: 'invalida' | 'rechazada' }
+type Respuesta<T> = { tipo: 'ok'; valor: T } | { tipo: 'invalida' | 'rechazada' | 'gracia' }
   | { tipo: 'reintentar'; desde: number; limitado?: boolean };
 type Aviso = { momento: number } & (
   { tipo: 'renovado' | 'ingreso'; valor: Pase; renovarEn: number; enviadoEn?: number }
@@ -430,6 +430,8 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         if (r.status === 429 || r.status >= 500) return { tipo: 'reintentar', desde: fechaReintento(r.headers.get('Retry-After')), limitado: r.status === 429 };
         const dato: unknown = r.status === 204 ? undefined : await r.json().catch(() => undefined);
         if (r.status === 401 && campos(dato).motivo === 'sesion-invalida') return { tipo: 'invalida' };
+        if (r.status === 409 && ruta === 'renovar' && 'intento' in cuerpo
+          && campos(dato).motivo === 'renovacion-en-gracia') return { tipo: 'gracia' };
         if (!r.ok) return { tipo: 'rechazada' };
         const valor = leer(dato, r.status);
         return valor === undefined ? { tipo: 'reintentar', desde: 0 } : { tipo: 'ok', valor };
@@ -517,6 +519,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     recuperaciones.add(control);
     const vigente = () => !control.signal.aborted;
     const turno = () => vigente() && Date.now() >= renovarDesde;
+    const sondear = () => pedir('renovar', { intento }, leerPase);
     let confirmada = false;
     const intentar = async (): Promise<Respuesta<Pase>> => {
       while (vigente()) {
@@ -528,9 +531,16 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         await encolar(() => conCandado(async () => {
           await consultarPar(!actual, turno, true);
           if (!turno()) return;
-          resultado = await pedir('renovar', { intento }, leerPase);
-          if (resultado.tipo === 'reintentar' && resultado.limitado) {
-            publicar({ tipo: 'limite-renovar', momento: momento(), desde: fechaProxima(resultado.desde, 1000) });
+          resultado = await sondear();
+          // Una sola lectura nueva: la cookie sucesora puede haber llegado mientras se leía el 409.
+          // No esperar otro turno con una cookie retirada que podría quedar fuera de la gracia.
+          const releer = resultado.tipo === 'gracia' && turno();
+          if (releer) resultado = await sondear();
+          if (resultado.tipo === 'reintentar') {
+            if (resultado.limitado) {
+              publicar({ tipo: 'limite-renovar', momento: momento(), desde: fechaProxima(resultado.desde, 1000) });
+            }
+            if (releer) resultado = { tipo: 'rechazada' };
           }
           // Un cierre remoto detiene los reintentos, no una respuesta ya enviada de otra familia.
           if (resultado.tipo !== 'ok' || vida.signal.aborted || era !== epoca) return;
