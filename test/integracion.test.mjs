@@ -328,8 +328,15 @@ test('S47 R4-001: la gracia pide una nueva lectura de cookies sin confirmar la r
   await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence }); // Nuevo pedido tras instalar el sucesor.
   instante++;
   await recuperacion(await e.post('renovar', { intento: otra.intento }, `${a.cookie}; ${otra.vinculo}`), 409, noConfirmada);
-  await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence });
   const invalida = { motivo: 'sesion-invalida' };
+  const reconsulta = { reconsulta: true, intento: a.intento };
+  for (const cuerpo of [{ reconsulta: true }, { ...reconsulta, reconsulta: 'true' }, { ...reconsulta, otro: true }]) {
+    await recuperacion(await renovar(a.cookie, cuerpo), 400, { motivo: 'pedido-invalido' });
+  }
+  await recuperacion(await renovar(a.cookie, reconsulta), 401, invalida);
+  await recuperacion(await renovar(otra.cookie, reconsulta), 409, noConfirmada);
+  await recuperacion(await renovar(nueva, reconsulta), 200, { pase: a.pase, vence: a.vence });
+  await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence });
   await recuperacion(await renovar(a.cookie), 401, invalida);
   await recuperacion(await renovar(nueva), 401, invalida);
   await recuperacion(await renovar(nueva, {}), 401, invalida);

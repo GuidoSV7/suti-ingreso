@@ -98,7 +98,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
         retirado: leida.retirado === null ? null : Number(leida.retirado),
       };
       const ahora = reloj();
-      switch (decidirRenovacion(fila, ahora)) {
+      switch (decidirRenovacion(fila, ahora, 'familia' in operacion && operacion.reconsulta === true)) {
         case 'rechazar': return null;
         case 'repetir': return 'familia' in operacion ? 'renovacion-en-gracia' : datosRenovacion(fila, fila.kid!, fila.retirado!);
         case 'revocar': revocar.run(fila.familia, null); return null;
@@ -130,7 +130,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
       const datos = renovar(huella, { sucesora }, reloj, kid);
       return typeof datos === 'string' ? null : datos;
     },
-    recuperar(huella, familia, reloj, kid) { return renovar(huella, { familia }, reloj, kid); },
+    recuperar(huella, familia, reloj, kid, reconsulta = false) { return renovar(huella, { familia, reconsulta }, reloj, kid); },
     cerrar(huella) { revocar.run(null, huella); },
     confirmarCierre(objetivo, reloj) {
       return transaccion(() => {

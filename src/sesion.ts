@@ -29,7 +29,7 @@ export interface Sesiones {
   /** El intento se pasa solo al crear una familia con un desafío de ventana consumido. */
   entrar(persona: PersonaVerificada, intento?: string): Promise<CredencialesSesion & { vinculoIntento?: string }>;
   renovar(secreto: string): Promise<CredencialesSesion | null>;
-  recuperar(secreto: string, intento: string, vinculo: string): Promise<ResultadoRecuperacion<PaseSesion>>;
+  recuperar(secreto: string, intento: string, vinculo: string, reconsulta?: boolean): Promise<ResultadoRecuperacion<PaseSesion>>;
   cerrar(secreto: string): Promise<void>;
   /** Solo para revocar: devuelve la familia confirmada o null si no es confirmable. */
   confirmarCierre(credencial: CredencialCierre): Promise<string | null>;
@@ -118,7 +118,7 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       if (!giro) return null;
       return { ...await firmarRenovacion(giro, firma), secreto: base64url(siguiente) };
     },
-    async recuperar(secreto, intento, vinculo) {
+    async recuperar(secreto, intento, vinculo, reconsulta = false) {
       const bytes = leerSecreto(secreto);
       if (!bytes || !esIdentificador(intento)) return 'ingreso-no-confirmado';
       const partes = /^v2\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,12})\.([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9_-]{43})$/.exec(vinculo);
@@ -131,7 +131,7 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const { claveRenovacion } = await secretosListos();
       const metadatos = vinculo.slice(0, vinculo.lastIndexOf('.'));
       if (!await crypto.subtle.verify('HMAC', claveRenovacion, mac, datosVinculo(metadatos, intento))) return 'ingreso-no-confirmado';
-      const datos = await almacen.recuperar(await huellaSecreto(bytes), familia, leerReloj, kid);
+      const datos = await almacen.recuperar(await huellaSecreto(bytes), familia, leerReloj, kid, reconsulta);
       if (!datos || typeof datos === 'string') return datos;
       const firma = await firmaLista();
       const kidFirma = firma.privadas.has(kid) ? kid : activa.kid;

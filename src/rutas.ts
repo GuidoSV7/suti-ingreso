@@ -16,7 +16,7 @@ export type ValidarGoogleRutas = (
 export interface SesionesRutas {
   entrar(persona: PersonaGoogleRutas, intento?: string): Resultado<EmisionRutas & { vinculoIntento?: string }>;
   renovar(secreto: string): Resultado<EmisionRutas | null>;
-  recuperar(secreto: string, intento: string, vinculo: string): Resultado<ResultadoRecuperacion<PaseSesion>>;
+  recuperar(secreto: string, intento: string, vinculo: string, reconsulta?: boolean): Resultado<ResultadoRecuperacion<PaseSesion>>;
   /** Método legado: no confirma una familia y la ruta ya no lo llama. */
   cerrar?(secreto: string): unknown;
   confirmarCierre(credencial: CredencialCierre): Resultado<string | null>;
@@ -52,6 +52,8 @@ const OCTETO_COOKIE_INVALIDO = /[^\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]/;
 const CARACTER_NONCE_INVALIDO = /[^A-Za-z0-9_-]/;
 const CADENA_JSON = /"(?:[^"\\\u0000-\u001f]|\\.)*"/.source;
 const OBJETO_UN_CAMPO = new RegExp(`^\\s*\\{\\s*${CADENA_JSON}\\s*:\\s*${CADENA_JSON}\\s*\\}\\s*$`);
+const CAMPO_RECONSULTA = `${CADENA_JSON}\\s*:\\s*(?:${CADENA_JSON}|true)`;
+const OBJETO_RECONSULTA = new RegExp(`^\\s*\\{\\s*${CAMPO_RECONSULTA}\\s*,\\s*${CAMPO_RECONSULTA}\\s*\\}\\s*$`);
 const OBJETO_VACIO = /^[ \r\n\t]*\{[ \r\n\t]*\}[ \r\n\t]*$/;
 const RUTAS = ['nonce', 'ventana', 'redireccion', 'renovar', 'cerrar', 'quien-soy'] as const;
 
@@ -154,6 +156,14 @@ function unCampoJson(cuerpo: string, nombre: string): string | undefined {
   try {
     const objeto = JSON.parse(cuerpo);
     if (Object.hasOwn(objeto, nombre)) return objeto[nombre];
+  } catch { /* JSON malformado */ }
+}
+
+function intentoDeReconsulta(cuerpo: string): string | undefined {
+  if (!OBJETO_RECONSULTA.test(cuerpo)) return;
+  try {
+    const { intento, reconsulta } = JSON.parse(cuerpo);
+    if (typeof intento === 'string' && reconsulta === true) return intento;
   } catch { /* JSON malformado */ }
 }
 
@@ -350,13 +360,14 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         const familia = await sesiones.confirmarCierre(credencial);
         return familia ? respuesta(cabeceras, 200, { estado: 'cerrado', familia }) : fallo(cabeceras, 401, 'cierre-no-confirmado');
       }
-      const intento = unCampoJson(cuerpo, 'intento');
+      const reconsulta = intentoDeReconsulta(cuerpo);
+      const intento = reconsulta ?? unCampoJson(cuerpo, 'intento');
       if (intento === undefined && !OBJETO_VACIO.test(cuerpo)) return invalido();
       const secreto = leerCookie(pedido, RENOVACION);
       if (intento !== undefined) {
         const vinculo = !pedido.headers.get('Cookie')?.includes(',') && leerCookie(pedido, INTENTO); // Evitar cookies combinadas.
         if (!secreto || !vinculo || !esValorNonce(intento)) return fallo(cabeceras, 409, 'ingreso-no-confirmado');
-        const datos = await sesiones.recuperar(secreto, intento, vinculo);
+        const datos = await sesiones.recuperar(secreto, intento, vinculo, reconsulta !== undefined);
         if (datos === 'ingreso-no-confirmado' || datos === 'renovacion-en-gracia') return fallo(cabeceras, 409, datos);
         if (!datos) return fallo(cabeceras, 401, 'sesion-invalida');
         return respuesta(cabeceras, 200, { pase: datos.pase, vence: datos.vence });

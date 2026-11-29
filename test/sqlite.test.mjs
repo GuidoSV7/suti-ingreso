@@ -167,8 +167,13 @@ test('S47 SQLite: otra conexión respeta la gracia, el pase original, el vencimi
   assert.equal(repetida.status, 200);
   assert.deepEqual(repetida.headers.getSetCookie(), giro.headers.getSetCookie());
   assert.equal(await repetida.text(), await giro.text());
+  ahora++;
+  const reconsulta = { intento: cerrada.intento, reconsulta: true };
+  const retirada = await b('renovar', reconsulta, cerrada.cookies);
+  assert.deepEqual([retirada.status, await retirada.text(), retirada.headers.getSetCookie()],
+    [401, '{"motivo":"sesion-invalida"}', []]);
   cerrada.cookies = `${nueva}; ${cerrada.cookies.split('; ')[1]}`;
-  const recuperada = await b('renovar', { intento: cerrada.intento }, cerrada.cookies);
+  const recuperada = await b('renovar', reconsulta, cerrada.cookies);
   assert.equal(recuperada.status, 200);
   assert.deepEqual(recuperada.headers.getSetCookie(), []);
   assert.equal(await recuperada.text(), JSON.stringify({ pase: cerrada.pase, vence: cerrada.vence }));

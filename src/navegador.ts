@@ -482,8 +482,8 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
       return (explicita && invalidada) || (forzar && !revalidando) || (!explicita && revalidando)
         ? renovacion.then(() => era === epoca ? renovar(explicita, forzar) : null) : renovacion;
     }
-    if (aplazarRenovacion() || Date.now() < (forzar ? renovarDesde : proxima)) return Promise.resolve(obtenerPase());
     const revalidar = invalidada || forzar;
+    if (!revalidar && (aplazarRenovacion() || Date.now() < proxima)) return Promise.resolve(obtenerPase());
     if (revalidar) {
       // La cookie puede haber cambiado después de un 401 o durante un sondeo.
       // Consultarla sin reutilizar avisos ni resultados en cola.
@@ -497,11 +497,14 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     const vio = revision;
     const arranque = !actual;
     const vigente = () => !vida.signal.aborted && !cierre && !invalidada && epoca === era;
-    const turno = () => vigente() && !aplazarRenovacion() && (forzar ? Date.now() >= renovarDesde : revision === vio);
-    renovacion = encolar(async () => {
+    const turno = () => vigente() && (revalidar || (!aplazarRenovacion() && revision === vio));
+    let consultar = true, enviado = false;
+    const ejecutar = () => encolar(async () => {
       await conCandado(async () => {
-        if (!revalidar) await consultarPar(arranque, turno);
-        if (!turno()) return;
+        if (consultar) await consultarPar(arranque, turno, revalidar);
+        consultar = false;
+        if (!turno() || (revalidar && Date.now() < renovarDesde)) return;
+        enviado = true;
         const r = await pedir('renovar', {}, leerPase);
         if (!vigente()) return;
         const horaAviso = momento();
@@ -509,8 +512,15 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         else if (r.tipo === 'invalida') publicar({ tipo: 'invalida', momento: horaAviso });
         else publicar({ tipo: 'esperar', momento: horaAviso, desde: fechaProxima(r.tipo === 'reintentar' ? r.desde : 0, demora), demora: Math.min(30_000, demora * 2) });
       }, turno);
+    });
+    renovacion = (async () => {
+      do {
+        await ejecutar();
+        if (!revalidar || enviado) break;
+        while (vigente() && Date.now() < renovarDesde) await esperar(renovarDesde, vida.signal, true);
+      } while (vigente());
       return obtenerPase();
-    }).finally(() => { renovacion = undefined; revalidando = false; });
+    })().finally(() => { renovacion = undefined; revalidando = false; });
     return renovacion;
   }
 
@@ -519,7 +529,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     recuperaciones.add(control);
     const vigente = () => !control.signal.aborted;
     const turno = () => vigente() && Date.now() >= renovarDesde;
-    const sondear = () => pedir('renovar', { intento }, leerPase);
+    const sondear = (reconsulta = false) => pedir('renovar', reconsulta ? { intento, reconsulta } : { intento }, leerPase);
     let confirmada = false;
     const intentar = async (): Promise<Respuesta<Pase>> => {
       while (vigente()) {
@@ -535,7 +545,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
           // Una sola lectura nueva: la cookie sucesora puede haber llegado mientras se leía el 409.
           // No esperar otro turno con una cookie retirada que podría quedar fuera de la gracia.
           const releer = resultado.tipo === 'gracia' && turno();
-          if (releer) resultado = await sondear();
+          if (releer) resultado = await sondear(true);
           if (resultado.tipo === 'reintentar') {
             if (resultado.limitado) {
               publicar({ tipo: 'limite-renovar', momento: momento(), desde: fechaProxima(resultado.desde, 1000) });

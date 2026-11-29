@@ -76,6 +76,12 @@ export default {
     const retirada = await post('renovar', { intento: nonce }, cookie);
     exigir(retirada.status === 409 && retirada.headers.getSetCookie().length === 0 &&
       await retirada.text() === '{"motivo":"renovacion-en-gracia"}', 'No se distinguió la cookie retirada dentro de la gracia');
+    instante += 10_000;
+    const reconsulta = { intento: nonce, reconsulta: true };
+    const retiradaTarde = await post('renovar', reconsulta, cookie);
+    exigir(retiradaTarde.status === 401 && retiradaTarde.headers.getSetCookie().length === 0, 'La reconsulta aceptó la retirada');
+    const sucesora = await post('renovar', reconsulta, `${nueva.split(';', 1)[0]}; ${cookie.split('; ')[1]}`);
+    exigir(sucesora.status === 200 && sucesora.headers.getSetCookie().length === 0, 'La reconsulta no conservó la sucesora');
     const { pase } = await renovada.json();
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));
     const offline = await crearVerificadorPases(await jwks.json(), ahora);

@@ -683,7 +683,7 @@ test('T17: iniciar en paralelo espera su propia consulta a la cookie, no la resp
   await e.entregar(({ dato }) => dato.tipo === 'renovado');
   assert.deepEqual([a.obtenerPase(), entradas, resultado, e.pedidos.length], [null, [], undefined, 4]);
   intento.resolve(pase(recuperado)); await ingreso;
-  await vaciar();
+  await e.avanzar(100);
   assert.equal(resultado, undefined);
   assert.equal(e.pedidos.length, 5);
   comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/renovar', {});
@@ -710,12 +710,12 @@ test('T17: el sondeo acota el cuerpo y reintenta el mismo nonce sin ocupar la co
   await e.avanzar(1);
   assert.equal(e.pedidos[2].init.signal.aborted, true);
   assert.deepEqual([e.pedidos.length, e.botones.length, entradas], [3, 1, []]);
-  assert.equal(await a.iniciar(), null);
+  assert.equal(await iniciarCoordinado(e, a), null);
   comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', {});
   await cerrarConfirmado(b);
   comprobarPedido(e.pedidos[4], 'https://app.example/ingreso/cerrar', {});
   // Hasta cada límite no se hace un POST, aunque el lock ya esté libre.
-  for (const [espera, cantidad] of [[1_000, 5], [3_000, 6], [4_700, 7], [8_000, 8]]) {
+  for (const [espera, cantidad] of [[900, 5], [3_000, 6], [4_700, 7], [8_000, 8]]) {
     await e.avanzar(espera - 1);
     assert.equal(e.pedidos.length, cantidad);
     await e.avanzar(101); // El turno incluye hasta 100 ms de consulta a las otras pestañas.
@@ -1351,6 +1351,7 @@ for (const caso of ['sucesora', 'retirada', 'otra familia']) test(`T17 gracia: n
       const giro = await post('renovar', {}, jarGiro);
       assert.equal(giro.status, 200);
       sucesora = jarGiro.get(campo);
+      await e.avanzar(9_999);
       throw new TypeError('respuesta de ventana cortada');
     }
     if (ruta === 'renovar') {
@@ -1358,7 +1359,10 @@ for (const caso of ['sucesora', 'retirada', 'otra familia']) test(`T17 gracia: n
       const cookie = jar.get(campo);
       const r = await post(ruta, cuerpo);
       sondeos.push([cookie, r.status, await r.clone().text(), r.headers.getSetCookie()]);
-      if (sondeos.length === 1 && caso !== 'retirada') jar.set(campo, caso === 'sucesora' ? sucesora : ajena);
+      if (sondeos.length === 1) {
+        if (caso !== 'retirada') jar.set(campo, caso === 'sucesora' ? sucesora : ajena);
+        await e.avanzar(1); // El segundo pedido se procesa fuera de la gracia.
+      }
       return r;
     }
     return post(ruta, cuerpo);
@@ -1378,14 +1382,16 @@ for (const caso of ['sucesora', 'retirada', 'otra familia']) test(`T17 gracia: n
   assert.ok(retirada && sucesora && retirada !== sucesora);
   assert.deepEqual(sondeos, [[retirada, 409, '{"motivo":"renovacion-en-gracia"}', []],
     caso === 'sucesora' ? [sucesora, 200, JSON.stringify(original), []]
-      : caso === 'retirada' ? [retirada, 409, '{"motivo":"renovacion-en-gracia"}', []]
+      : caso === 'retirada' ? [retirada, 401, '{"motivo":"sesion-invalida"}', []]
         : [ajena, 409, '{"motivo":"ingreso-no-confirmado"}', []]]);
   comprobarPedido(e.pedidos[1], 'https://app.example/ingreso/ventana', { credential });
-  for (const p of e.pedidos.slice(2, 4)) comprobarPedido(p, 'https://app.example/ingreso/renovar', { intento: nonce });
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: nonce });
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: nonce, reconsulta: true });
   // Ni el sondeo ni el remontaje cambian, revocan o reemplazan la cookie vigente.
   const cookieVigente = caso === 'otra familia' ? ajena : caso === 'sucesora' ? sucesora : retirada;
   assert.equal(jar.get(campo), cookieVigente);
-  assert.equal((await post('renovar', {}, new Map(jar))).status, 200);
+  assert.equal((await post('renovar', {}, new Map([...jar, [campo, sucesora]]))).status, 200);
+  if (ajena) assert.equal((await post('renovar', {}, new Map(jar))).status, 200);
   await callback({ credential }); await e.avanzar(10_000);
   if (caso === 'sucesora') {
     assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.botones.length], [original.pase, [original.pase], 4, 1]);
@@ -1408,7 +1414,7 @@ test('T17 gracia: la segunda lectura tiene su plazo de cinco segundos y su corte
   const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
   await vaciar(); await e.avanzar(4_000);
   primero.resolve(await enGracia().json()); await vaciar();
-  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', { intento: 'uno', reconsulta: true });
   await e.avanzar(4_999);
   assert.deepEqual([e.pedidos[3].init.signal.aborted, e.pedidos.length, a.obtenerPase(), eventos], [false, 4, null, []]);
   await e.avanzar(1);
@@ -1436,4 +1442,30 @@ test('T17 gracia: si hay un enfriamiento conocido al recibir el conflicto no pro
   a.disponer(); b.disponer(); await ingreso;
   await e.avanzar(10_000);
   assert.equal(e.pedidos.length, 5);
+});
+
+for (const conocido of [false, true]) test(`T17 corrección S48: iniciar tras invalidación con límite ${conocido ? 'conocido' : 'consultado'}`, async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente(), c = e.cliente();
+  const viejo = paseDe('viejo'), nuevo = paseDe('vuelta', familiaB), entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(invalida(), respuesta({ nonce: 'uno' }), () => { throw new TypeError('sin red'); },
+    respuesta({}, 429, { 'Retry-After': '10' }), pase(viejo), pase(nuevo));
+  assert.equal(await iniciarCoordinado(e, a), null);
+  const montaje = b.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100);
+  assert.equal(await iniciarCoordinado(e, c), viejo);
+  if (conocido) await e.entregar(({ dato }) => dato.tipo === 'limite-renovar');
+  let resultado;
+  const vuelta = a.iniciar().then((p) => { resultado = p; });
+  await vaciar(); await e.entregar(({ dato }) => dato.tipo === 'consultar' || dato.tipo === 'resultado');
+  await e.avanzar(100);
+  assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), entradas], [5, undefined, null, []]);
+  b.disponer(); await ingreso;
+  await e.avanzar(9_799);
+  assert.equal(e.pedidos.length, 5);
+  await e.avanzar(1);
+  comprobarPedido(e.pedidos[5], 'https://app.example/ingreso/renovar', {});
+  await vuelta;
+  assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), entradas], [6, nuevo, nuevo, [nuevo]]);
 });
