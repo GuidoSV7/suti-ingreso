@@ -24,7 +24,7 @@ const vaciar = async () => {
   for (let i = 0; i < 60; i++) await Promise.resolve();
 };
 
-function entorno(t, { agente = 'Chrome Android', coordinar = false } = {}) {
+function entorno(t, { agente = 'Chrome Android', coordinar = false, porDefecto } = {}) {
   let ahora = inicio;
   let secuencia = 0;
   let marca = 0;
@@ -83,6 +83,7 @@ function entorno(t, { agente = 'Chrome Android', coordinar = false } = {}) {
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     pedidos.push({ url: String(url), init, cuerpo: JSON.parse(init.body) });
     const siguiente = respuestas.shift();
+    if (!siguiente && porDefecto) return porDefecto(pedidos.at(-1));
     if (!siguiente) throw new Error('Pedido inesperado');
     return siguiente();
   });
@@ -1227,4 +1228,105 @@ test('sin coordinación: redirección B sobrevive al cierre A, incluso al entreg
   const nuevo = await a.iniciar();
   assert.ok(nuevo);
   assert.notEqual(JSON.parse(Buffer.from(nuevo.split('.')[1], 'base64url')).familia, idA);
+});
+
+test('S46/S47: un sondeo reintentado no sustituye un pase más nuevo de la misma familia', async (t) => {
+  const e = entorno(t, { coordinar: true, porDefecto: () => respuesta({ nonce: 'dos' }) });
+  const a = e.cliente(), b = e.cliente();
+  const original = paseDe('original', familiaB), reciente = paseDe('renovado', familiaB);
+  const entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  // T16 devuelve el pase original incluso si la cookie vigente ya giró.
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('respuesta cortada'); },
+    respuesta({}, 503, { 'Retry-After': '4' }));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  await e.avanzar(1_100);
+  e.poner(pase(reciente, inicio + 122_000), pase(original));
+  const inicioB = b.iniciar(); await vaciar(); await e.avanzar(100);
+  assert.equal(await inicioB, reciente);
+  await e.entregar(({ dato }) => dato.tipo === 'renovado');
+  assert.equal(a.obtenerPase(), reciente);
+  await e.avanzar(3_000); await ingreso;
+  assert.deepEqual([a.obtenerPase(), b.obtenerPase(), entradas], [reciente, reciente, [reciente]]);
+});
+
+test('S48: otro intento de la misma pestaña no adelanta un 429 de /renovar', async (t) => {
+  let nonces = 0;
+  const e = entorno(t, { porDefecto: ({ url, cuerpo }) => {
+    if (url.endsWith('/nonce')) return respuesta({ nonce: `nonce-${++nonces}` });
+    if (url.endsWith('/ventana')) throw new TypeError('respuesta cortada');
+    if (cuerpo.intento === 'nonce-1') return respuesta({}, 429, { 'Retry-After': '10' });
+    return respuesta({ motivo: 'ingreso-no-confirmado' }, 409);
+  } });
+  const a = e.cliente();
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const primero = e.configuraciones[0].callback({ credential: 'uno' });
+  await vaciar();
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'nonce-1' });
+  await a.mostrarBoton(nodo());
+  const segundo = e.configuraciones.at(-1).callback({ credential: 'dos' });
+  await vaciar();
+  await e.avanzar(9_999);
+  assert.deepEqual(e.pedidos.filter((p) => p.url.endsWith('/renovar')).map(({ cuerpo }) => cuerpo), [{ intento: 'nonce-1' }]);
+  a.disponer(); await Promise.all([primero, segundo]);
+});
+
+test('S46/S47: un ingreso confirmado después del primer envío prevalece sobre su sondeo tardío', async (t) => {
+  const e = entorno(t), a = e.cliente(), contenedor = nodo(), eventos = [];
+  const antiguo = paseDe('primero'), nuevo = paseDe('segundo', familiaB);
+  a.alEntrar((p) => eventos.push(p)); a.alSalir(() => eventos.push('salió'));
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('respuesta cortada'); },
+    respuesta({}, 503, { 'Retry-After': '2' }), respuesta({ nonce: 'dos' }), pase(nuevo), pase(antiguo));
+  const montaje = a.mostrarBoton(contenedor); e.cargarGoogle(); await montaje;
+  const primero = e.configuraciones[0].callback({ credential: 'primero' });
+  await vaciar(); await a.mostrarBoton(contenedor);
+  await e.configuraciones.at(-1).callback({ credential: 'segundo' });
+  assert.deepEqual([a.obtenerPase(), eventos], [nuevo, [nuevo]]);
+  await e.avanzar(1_999);
+  assert.equal(e.pedidos.length, 5);
+  await e.avanzar(1); await primero;
+  comprobarPedido(e.pedidos[5], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.botones.length], [nuevo, [nuevo], 6, 2]);
+});
+
+test('S46/S47: el aviso tardío de recuperación no degrada el pase de una pestaña que ya renovó', async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente(), b = e.cliente();
+  const antiguo = paseDe('original'), reciente = paseDe('renovado'), eventos = [];
+  b.alEntrar((p) => eventos.push(p)); b.alSalir(() => eventos.push('salió'));
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('respuesta cortada'); },
+    respuesta({}, 503, { 'Retry-After': '2' }), pase(reciente, inicio + 121_000), pase(antiguo));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'primero' });
+  await vaciar(); await e.avanzar(100);
+  assert.equal(await iniciarCoordinado(e, b), reciente);
+  // A no recibe la renovación ordinaria de B antes de confirmar su sondeo.
+  await e.avanzar(2_000); await ingreso;
+  assert.equal(a.obtenerPase(), antiguo);
+  await e.entregar(({ dato }) => dato.tipo === 'ingreso');
+  assert.deepEqual([b.obtenerPase(), eventos, e.pedidos.length], [reciente, [reciente], 5]);
+});
+
+test('S48: una pestaña nueva consulta y respeta el 429 de /renovar aunque no oyera el aviso', async (t) => {
+  const e = entorno(t, { coordinar: true }), a = e.cliente();
+  const valor = paseDe('ordinario'), entradas = [];
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('respuesta cortada'); },
+    respuesta({}, 429, { 'Retry-After': '10' }));
+  const montaje = a.mostrarBoton(nodo()); e.cargarGoogle(); await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar(); await e.avanzar(100);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', { intento: 'uno' });
+  const b = e.cliente(); b.alEntrar((p) => entradas.push(p));
+  e.poner(pase(valor));
+  const inicioB = b.iniciar(); await vaciar(); await e.entregar(); await e.avanzar(100);
+  assert.equal(await inicioB, null);
+  assert.deepEqual([e.pedidos.length, b.obtenerPase(), entradas], [3, null, []]);
+  a.disponer(); await ingreso;
+  await e.avanzar(9_899);
+  assert.equal(e.pedidos.length, 3);
+  await e.avanzar(101);
+  comprobarPedido(e.pedidos[3], 'https://app.example/ingreso/renovar', {});
+  assert.deepEqual([e.pedidos.length, b.obtenerPase(), entradas], [4, valor, [valor]]);
 });
