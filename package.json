@@ -18,6 +18,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "test:worker": "npm run build && workerd test test/worker/config.capnp",
     "ejemplo": "npm run build && node ejemplo/servidor.mjs",
+    "generar-llaves": "node scripts/generar-llaves.mjs",
     "prepare": "npm run build"
   },
   "devDependencies": { "typescript": "5.9.3" }
