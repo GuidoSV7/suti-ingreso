@@ -1,0 +1,20 @@
+services:
+  ingreso:
+    image: suti-ingreso-ejemplo:local
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: ejemplo/Dockerfile
+    # En Linux, el proxy del host alcanza el listener 127.0.0.1 de Node.
+    network_mode: host
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?Configurá GOOGLE_CLIENT_ID con el ID público del cliente web}
+      SUTI_ORIGEN: ${SUTI_ORIGEN:?Configurá SUTI_ORIGEN con el origen HTTPS público}
+      SUTI_DETRAS_DE_PROXY: '1'
+      SUTI_PUERTO: ${SUTI_PUERTO:-8080}
+      SUTI_MODO:

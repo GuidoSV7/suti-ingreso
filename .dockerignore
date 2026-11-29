@@ -1,0 +1,12 @@
+# Solo entra lo necesario para compilar y ejecutar el ejemplo.
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+!src/**/*.ts
+!ejemplo/
+!ejemplo/servidor.mjs
+!ejemplo/http.mjs
+!ejemplo/index.html
+!ejemplo/pagina.mjs

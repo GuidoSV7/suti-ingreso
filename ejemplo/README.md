@@ -19,6 +19,31 @@ El botón oficial de [Google Identity Services](https://developers.google.com/id
 
 ## 2. Compilar y arrancar
 
+### Proxy HTTPS en el mismo host
+
+El proxy confiable termina TLS y reenvía **todo el mismo host**, sin reescribir rutas, a `http://127.0.0.1:8080`. Pasá `Origin`, `Cookie`, `Content-Type` y `X-Suti-Ingreso` tal como llegan y no combines cabeceras `Set-Cookie` al responder. No registres cuerpos, IP de cliente ni las cabeceras `Authorization`, `Cookie` o `Set-Cookie`. El origen se toma de `SUTI_ORIGEN`, no de `Host`, `Forwarded` ni `X-Forwarded-*`.
+
+**Requisito para S57:** tiene que haber un único proxy confiable. Configuralo para descartar `X-Forwarded-For` recibido del cliente y escribir la IP de su par TCP como valor de `X-Forwarded-For`. No habilites accesos directos al listener ni uses esta configuración sobre un host compartido con procesos no confiables. **Seguimiento de T19:** el servidor actual todavía usa la IP del socket incluso detrás del proxy, por lo que comparte los cupos entre clientes. Falta conectarlo a `crearClaveConexionXForwardedFor(1)` en modo proxy y comprobarlo antes del despliegue real registrado en A7.
+
+### Contenedor en Linux
+
+Desde la raíz del repo, construí en el Docker Engine local con el contexto de la raíz. La imagen base de Node está fijada por versión y digest. La compilación usa el lockfile y no lleva las dependencias de desarrollo del proyecto a la etapa de ejecución.
+
+```sh
+docker --host unix:///var/run/docker.sock build -f ejemplo/Dockerfile -t suti-ingreso-ejemplo:local .
+```
+
+El [archivo de variables](variables.md) es externo al repo y no entra al build. En el host autorizado, después de configurar el proxy y completar el seguimiento de S57:
+
+```sh
+docker --host unix:///var/run/docker.sock compose --env-file /ruta/fuera/del/repo/ingreso.env -f ejemplo/compose.yaml config --quiet
+docker --host unix:///var/run/docker.sock compose --env-file /ruta/fuera/del/repo/ingreso.env -f ejemplo/compose.yaml up -d --no-build
+```
+
+El compose usa `network_mode: host` en Linux para que el proxy del host alcance el `127.0.0.1` del servidor. No publica puertos ni hace que Node escuche en interfaces externas; otros procesos del mismo host sí pueden conectar al loopback. Asegurate de que el puerto esté libre y de que el proxy sea la única entrada desde fuera del host. El contenedor ejecuta Node sin privilegios de administrador, con sistema de archivos de solo lectura y sin montar el certificado ni la clave TLS. Ni el proxy ni el despliegue se crean con estos artefactos.
+
+### Arranque manual sin contenedor
+
 Desde la raíz del repo:
 
 ```sh
@@ -26,7 +51,7 @@ npm ci
 npm run build
 ```
 
-**Con un proxy que termina TLS**: configurá el host HTTPS `ingreso.ejemplo.com` para reenviar a `http://127.0.0.1:8080` en la misma máquina. Pasá `Origin`, `Cookie`, `Content-Type` y `X-Suti-Ingreso` tal como llegan y no combines cabeceras `Set-Cookie` al responder. El proxy no debe registrar cuerpos ni las cabeceras `Authorization`, `Cookie` o `Set-Cookie`. Node escucha solo en `127.0.0.1`; no usa `Host`, `Forwarded` ni `X-Forwarded-*` para deducir el origen o la IP. El límite de inválidos usa el par TCP, así que detrás del proxy se comparte el mismo contador entre clientes, sin impedir ingresos válidos.
+**Con proxy:** aplicá los mismos requisitos de proxy que arriba. Node escucha solo en `127.0.0.1`.
 
 ```sh
 GOOGLE_CLIENT_ID='TU_ID.apps.googleusercontent.com' \
@@ -61,6 +86,15 @@ curl -fsS -o /dev/null -w 'nonce: %{http_code}\n' -X POST "$ORIGEN/ingreso/nonce
 ```
 
 Ambas respuestas deben ser `200`. Las pruebas sin Google real se corren con `npm run build` y `node --test test/ejemplo.test.mjs`. Comprueban ambos modos con comprobantes firmados localmente, el rechazo del formulario con CSRF incorrecto, la vuelta sin credenciales, la renovación, la consulta y el cierre. También simulan la API de GIS y el navegador; no prueban que un dispositivo real acepte las cookies ni que Google complete el ingreso.
+
+Para comprobar Compose sin levantar el servicio y la imagen sin configurar Google ni conectarse a ninguna red externa:
+
+```sh
+SUTI_PRUEBA_COMPOSE=1 node --test test/ejemplo-contenedor.test.mjs
+docker --host unix:///var/run/docker.sock run --pull=never --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges suti-ingreso-ejemplo:local node --input-type=module - < test/ejemplo-contenedor.test.mjs
+```
+
+La primera prueba valida el compose con configuración de prueba; la segunda usa solo el loopback del contenedor para comprobar página, módulo de navegador, llaves públicas y desafío. Ninguna prueba ejerce TLS del proxy ni la aceptación de cookies por un navegador real.
 
 | Dispositivo | Modo automático | Resultado con Google real |
 | --- | --- | --- |
