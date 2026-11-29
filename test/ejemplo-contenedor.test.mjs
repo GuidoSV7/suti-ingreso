@@ -97,7 +97,9 @@ test('la imagen arranca sin privilegios y sirve página, llaves y desafío por H
   assert.equal(keys[0].crv, 'Ed25519');
   assert.ok(!Object.hasOwn(keys[0], 'd'));
   const desafio = await pedir('/ingreso/nonce', {
-    method: 'POST', headers: { Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1' },
+    method: 'POST', headers: {
+      Origin: origen, 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1', 'X-Forwarded-For': '203.0.113.10',
+    },
     body: '{"modo":"ventana"}',
   });
   assert.equal(desafio.status, 200);

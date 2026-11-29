@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { once } from 'node:events';
+import { request as pedirHttps } from 'node:https';
 import { test } from 'node:test';
 import { crearGoogleFalso } from './falso-google.mjs';
 
@@ -89,6 +92,102 @@ test('sirve la página, los módulos y solo configuración pública; el origen n
   assert.equal(ajeno.headers.get('Access-Control-Allow-Origin'), null);
   assert.deepEqual(ajeno.headers.getSetCookie(), []);
   assert.deepEqual(await ajeno.json(), { motivo: 'origen-no-permitido' });
+});
+
+async function comprobarRechazo(respuesta, estado) {
+  assert.equal(respuesta.status, estado);
+  assert.equal(respuesta.headers.get('Cache-Control'), 'no-store');
+  assert.equal(respuesta.headers.get('Access-Control-Allow-Origin'), origen);
+  assert.equal(respuesta.headers.get('Retry-After'), estado === 429 ? '60' : null);
+  assert.equal(respuesta.headers.get('Access-Control-Expose-Headers'), estado === 429 ? 'Retry-After' : null);
+  assert.deepEqual(respuesta.headers.getSetCookie(), []);
+  assert.equal(await respuesta.text(), '{"motivo":"comprobante-invalido"}');
+}
+
+test('S57: el modo proxy separa los límites por la IP más a la derecha de X-Forwarded-For', async (t) => {
+  const google = await crearGoogleFalso({ cliente: clienteGoogle, ahora });
+  const pedir = await levantar(t, { fetchGoogle: google.fetch });
+  const cabecerasB = { 'X-Forwarded-For': '198.51.100.1, 203.0.113.20' };
+  const reto = await post(pedir, 'nonce', { modo: 'ventana' }, undefined, cabecerasB);
+  assert.equal(reto.status, 200);
+  const { nonce } = await reto.json();
+  const vinculo = cookie(reto, `__Host-suti-nonce-${nonce}`);
+  const falso = { credential: await google.comprobante({ cuerpo: { nonce }, firmarCon: 'ajena' }) };
+
+  for (let i = 1; i <= 10; i++) {
+    await comprobarRechazo(await post(pedir, 'ventana', falso, vinculo, {
+      'X-Forwarded-For': `198.51.100.${i}, 203.0.113.10`,
+    }), 401);
+  }
+  await comprobarRechazo(await post(pedir, 'ventana', falso, vinculo, {
+    'X-Forwarded-For': '203.0.113.10',
+  }), 429);
+  await comprobarRechazo(await post(pedir, 'ventana', falso, vinculo, cabecerasB), 401);
+
+  const entrada = await post(pedir, 'ventana', { credential: await google.comprobante({ cuerpo: { nonce } }) }, vinculo, cabecerasB);
+  assert.equal(entrada.status, 200);
+  assert.equal(entrada.headers.get('Access-Control-Allow-Origin'), origen);
+  assert.match(entrada.headers.getSetCookie()[0], /^__Host-suti-renovacion=.+; HttpOnly; Secure; SameSite=Strict$/);
+  const { pase, vence } = await entrada.json();
+  assert.match(pase, /^[\w-]+\.[\w-]+\.[\w-]+$/);
+  assert.equal(vence, Math.floor(reloj / 1_000) + 15 * 60);
+});
+
+// Certificado X.509 autofirmado de prueba: no requiere openssl ni guarda una llave en disco.
+function tlsDePrueba() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  function der(tipo, ...campos) {
+    const cuerpo = Buffer.concat(campos);
+    const longitud = cuerpo.length;
+    assert.ok(longitud < 256);
+    return Buffer.concat([Buffer.from(longitud < 128 ? [tipo, longitud] : [tipo, 0x81, longitud]), cuerpo]);
+  }
+  const secuencia = (...campos) => der(0x30, ...campos);
+  const algoritmo = secuencia(Buffer.from('06032b6570', 'hex')); // OID Ed25519
+  const nombre = secuencia(der(0x31, secuencia(Buffer.from('0603550403', 'hex'), der(0x0c, Buffer.from('localhost')))));
+  const fecha = (ms) => der(0x18, Buffer.from(new Date(ms).toISOString().replace(/[-:T]|\.\d{3}/g, '')));
+  const datos = secuencia(Buffer.from('020101', 'hex'), algoritmo, nombre,
+    secuencia(fecha(reloj - 60_000), fecha(reloj + 60_000)), nombre, publicKey.export({ type: 'spki', format: 'der' }));
+  const certificado = secuencia(datos, algoritmo, der(0x03, Buffer.from([0]), sign(null, datos, privateKey)));
+  return {
+    cert: `-----BEGIN CERTIFICATE-----\n${certificado.toString('base64')}\n-----END CERTIFICATE-----\n`,
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  };
+}
+
+test('TLS directo conserva el límite por socket aunque cambien las cabeceras reenviadas', async (t) => {
+  const tls = tlsDePrueba();
+  const { crearServidorEjemplo } = await import('../ejemplo/servidor.mjs');
+  const { servidor } = await crearServidorEjemplo({
+    origen, clienteGoogle, tls, ahora, fetchGoogle: () => assert.fail('Google no debe recibir un pedido real'),
+  });
+  // La prueba ejerce TLS directo, pero no abre un puerto fuera de loopback.
+  servidor.listen(0, '127.0.0.1');
+  await once(servidor, 'listening');
+  t.after(() => new Promise((resolver) => servidor.close(resolver)));
+  const pedir = (ruta, { method, headers, body }) => new Promise((resolver, rechazar) => {
+    const pedido = pedirHttps({
+      hostname: '127.0.0.1', port: servidor.address().port, servername: 'localhost', ca: tls.cert,
+      path: ruta, method, headers,
+    }, async (respuesta) => {
+      try {
+        const trozos = [];
+        for await (const trozo of respuesta) trozos.push(trozo);
+        const cabeceras = new Headers();
+        for (let i = 0; i < respuesta.rawHeaders.length; i += 2) {
+          cabeceras.append(respuesta.rawHeaders[i], respuesta.rawHeaders[i + 1]);
+        }
+        resolver(new Response(Buffer.concat(trozos), { status: respuesta.statusCode, headers: cabeceras }));
+      } catch (error) { rechazar(error); }
+    });
+    pedido.on('error', rechazar).end(body);
+  });
+  for (let i = 1; i <= 11; i++) {
+    await comprobarRechazo(await post(pedir, 'ventana', { credential: 'no-es-un-jwt' }, undefined, {
+      'X-Forwarded-For': `198.51.100.${i}`,
+      Forwarded: `for=203.0.113.${i}`,
+    }), i === 11 ? 429 : 401);
+  }
 });
 
 test('S54: el ejemplo depura cada hora con su reloj solo mientras escucha', async (t) => {

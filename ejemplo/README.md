@@ -23,7 +23,7 @@ El botón oficial de [Google Identity Services](https://developers.google.com/id
 
 El proxy confiable termina TLS y reenvía **todo el mismo host**, sin reescribir rutas, a `http://127.0.0.1:8080`. Pasá `Origin`, `Cookie`, `Content-Type` y `X-Suti-Ingreso` tal como llegan y no combines cabeceras `Set-Cookie` al responder. No registres cuerpos, IP de cliente ni las cabeceras `Authorization`, `Cookie` o `Set-Cookie`. El origen se toma de `SUTI_ORIGEN`, no de `Host`, `Forwarded` ni `X-Forwarded-*`.
 
-**Requisito para S57:** tiene que haber un único proxy confiable. Configuralo para descartar `X-Forwarded-For` recibido del cliente y escribir la IP de su par TCP como valor de `X-Forwarded-For`. No habilites accesos directos al listener ni uses esta configuración sobre un host compartido con procesos no confiables. **Seguimiento de T19:** el servidor actual todavía usa la IP del socket incluso detrás del proxy, por lo que comparte los cupos entre clientes. Falta conectarlo a `crearClaveConexionXForwardedFor(1)` en modo proxy y comprobarlo antes del despliegue real registrado en A7.
+El modo proxy usa `crearClaveConexionXForwardedFor(1)` para identificar cada conexión por la IP más a la derecha de `X-Forwarded-For`. Tiene que haber **un único proxy confiable**: debe reemplazar la cabecera recibida con la IP de su par TCP o, si conserva la cadena, agregar esa IP como último valor. Nunca debe reenviar la cabecera del cliente sin modificarla. No expongas el puerto del backend ni uses este modo en un host compartido con procesos no confiables.
 
 ### Contenedor en Linux
 
@@ -33,7 +33,7 @@ Desde la raíz del repo, construí en el Docker Engine local con el contexto de 
 docker --host unix:///var/run/docker.sock build -f ejemplo/Dockerfile -t suti-ingreso-ejemplo:local .
 ```
 
-El [archivo de variables](variables.md) es externo al repo y no entra al build. En el host autorizado, después de configurar el proxy y completar el seguimiento de S57:
+El [archivo de variables](variables.md) es externo al repo y no entra al build. En el host autorizado, después de configurar el proxy:
 
 ```sh
 docker --host unix:///var/run/docker.sock compose --env-file /ruta/fuera/del/repo/ingreso.env -f ejemplo/compose.yaml config --quiet
@@ -60,7 +60,7 @@ SUTI_DETRAS_DE_PROXY=1 SUTI_PUERTO=8080 \
 node ejemplo/servidor.mjs
 ```
 
-**Con TLS en Node**: si exponés el puerto 8443, registrá el origen `https://ingreso.ejemplo.com:8443` y la vuelta `https://ingreso.ejemplo.com:8443/ingreso/redireccion`. Usá el certificado (cadena completa) y la clave privada en archivos **fuera del repo**. Node escucha en `0.0.0.0` en este modo.
+**Con TLS en Node**: si exponés el puerto 8443, registrá el origen `https://ingreso.ejemplo.com:8443` y la vuelta `https://ingreso.ejemplo.com:8443/ingreso/redireccion`. Usá el certificado (cadena completa) y la clave privada en archivos **fuera del repo**. Node escucha en `0.0.0.0` en este modo y usa la IP de su par TCP para los límites. Ignora las cabeceras reenviadas.
 
 ```sh
 GOOGLE_CLIENT_ID='TU_ID.apps.googleusercontent.com' \
@@ -85,7 +85,7 @@ curl -fsS -o /dev/null -w 'nonce: %{http_code}\n' -X POST "$ORIGEN/ingreso/nonce
   --data '{"modo":"ventana"}'
 ```
 
-Ambas respuestas deben ser `200`. Las pruebas sin Google real se corren con `npm run build` y `node --test test/ejemplo.test.mjs`. Comprueban ambos modos con comprobantes firmados localmente, el rechazo del formulario con CSRF incorrecto, la vuelta sin credenciales, la renovación, la consulta y el cierre. También simulan la API de GIS y el navegador; no prueban que un dispositivo real acepte las cookies ni que Google complete el ingreso.
+Ambas respuestas deben ser `200`. Las pruebas sin Google real se corren con `npm run build` y `node --test test/ejemplo.test.mjs`. Comprueban ambos modos con comprobantes firmados localmente, el rechazo del formulario con CSRF incorrecto, la vuelta sin credenciales, la renovación, la consulta y el cierre. También comprueban que el modo proxy separa los límites por la IP agregada a la derecha de `X-Forwarded-For` y que TLS directo ignora esa cabecera. Simulan GIS y el navegador; no prueban que un dispositivo real acepte las cookies ni que Google complete el ingreso.
 
 Para comprobar Compose sin levantar el servicio y la imagen sin configurar Google ni conectarse a ninguna red externa:
 

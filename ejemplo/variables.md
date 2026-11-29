@@ -15,7 +15,7 @@ SUTI_ORIGEN=https://ingreso.example
 | `SUTI_ORIGEN` | Obligatoria. Origen público HTTPS, sin ruta ni barra final. Debe ser el mismo para la página y la API. |
 | `SUTI_PUERTO` | Opcional. Puerto HTTP de loopback del mismo host; por defecto `8080`. El proxy debe apuntar al mismo puerto. |
 | `SUTI_MODO` | Opcional. `ventana` o `redireccion`. Para la selección automática, omitila; no la dejes vacía. |
-| `SUTI_DETRAS_DE_PROXY` | El compose fija `1`; no hace falta incluirla en el archivo. |
+| `SUTI_DETRAS_DE_PROXY` | El compose fija `1`; no hace falta incluirla en el archivo. Solo se confía en el último valor de `X-Forwarded-For`, que debe escribir el [único proxy confiable](README.md#proxy-https-en-el-mismo-host). |
 
 El contenedor no necesita secretos montados. Genera las llaves de sesión en memoria al iniciar, no guarda el correo y pierde las cuentas de ejemplo y las sesiones al reiniciar. No agregues secretos ni como variables, argumentos de build o archivos de la imagen. El certificado y la clave privada TLS son del **proxy**: mantenelos fuera del repo y, si el proxy corre en un contenedor, montalos solo allí como secretos o archivos de solo lectura.
 

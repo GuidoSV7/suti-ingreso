@@ -4,7 +4,7 @@ import { createServer as crearHttp } from 'node:http';
 import { createServer as crearHttps } from 'node:https';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { crearAlmacenMemoria, crearServidorIngreso } from '@suti/ingreso/servidor';
+import { crearAlmacenMemoria, crearClaveConexionXForwardedFor, crearServidorIngreso } from '@suti/ingreso/servidor';
 import { adaptarNode } from './http.mjs';
 
 class ErrorConfiguracion extends Error {}
@@ -50,7 +50,11 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
   });
 
   const { publicKey, privateKey } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
-  const conexiones = new WeakMap();
+  const conexionesTls = proxy ? undefined : new WeakMap();
+  // El listener HTTP de loopback debe quedar accesible solo al proxy confiable del host.
+  const claveConexion = conexionesTls
+    ? (pedido) => conexionesTls.get(pedido)
+    : crearClaveConexionXForwardedFor(1);
   const almacen = crearAlmacenMemoria();
   const { atender: rutas, sesiones } = crearServidorIngreso({
     google: { cliente: clienteGoogle, fetch: fetchGoogle },
@@ -61,7 +65,7 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
       claveRenovacion: crypto.getRandomValues(new Uint8Array(32)),
     },
     origenes: [origen], paginaRedireccion: '/', ahora: reloj,
-    claveConexion: (pedido) => conexiones.get(pedido),
+    claveConexion,
   });
   await sesiones.jwks();
 
@@ -79,8 +83,8 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
       headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
       return new Response(pedido.method === 'HEAD' ? null : recurso.cuerpo, { headers });
     }
-    // El adaptador entrega la dirección del socket, nunca una cabecera del cliente.
-    conexiones.set(pedido, conexion);
+    // En TLS directo solo vale lo que entrega el socket, no una cabecera del cliente.
+    conexionesTls?.set(pedido, conexion);
     return rutas(pedido);
   });
   const servidor = proxy ? crearHttp(atender) : crearHttps(tls, atender);
