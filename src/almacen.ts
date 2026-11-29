@@ -28,8 +28,8 @@ export interface DatosRenovacion {
 }
 
 export type ObjetivoCierre = { huella: string } | { familia: string; usuario: string; hasta: number };
-/** null: familia confirmada pero inválida; ingreso-no-confirmado: no se pudo recuperar el ingreso. */
-export type ResultadoRecuperacion<T> = T | null | 'ingreso-no-confirmado';
+/** null: familia confirmada pero inválida; renovacion-en-gracia: huella retirada de la familia comprobada. */
+export type ResultadoRecuperacion<T> = T | null | 'ingreso-no-confirmado' | 'renovacion-en-gracia';
 export type OperacionRenovacion = { sucesora: string } | { familia: string };
 
 /** Cada operación es atómica, también entre instancias que comparten datos. */
@@ -90,7 +90,7 @@ export function crearAlmacenMemoria(): AlmacenSesion {
     const { familia, giro } = anterior;
     switch (decidirRenovacion({ ...familia, retirado: giro?.emitido ?? null }, ahora)) {
       case 'rechazar': return null;
-      case 'repetir': return 'familia' in operacion ? 'ingreso-no-confirmado' : { ...giro! };
+      case 'repetir': return 'familia' in operacion ? 'renovacion-en-gracia' : { ...giro! };
       case 'revocar': revocar(familia); return null;
       case 'girar': {
         const datos = datosRenovacion(familia, kid, ahora);
@@ -134,7 +134,7 @@ export function crearAlmacenMemoria(): AlmacenSesion {
     },
     rotar(huella, sucesora, reloj, kid) {
       const datos = renovar(huella, { sucesora }, reloj, kid);
-      return datos === 'ingreso-no-confirmado' ? null : datos;
+      return typeof datos === 'string' ? null : datos;
     },
     recuperar(huella, familia, reloj, kid) { return renovar(huella, { familia }, reloj, kid); },
     cerrar(huella) {

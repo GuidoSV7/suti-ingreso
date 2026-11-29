@@ -262,9 +262,13 @@ test('S47 R1-001: al exp original se rechaza solo la recuperación', async () =>
   assert.equal(familia((await giro.json()).pase), familia(a.pase));
 });
 
-test('S47 R1-001: recuperar usa el kid original y falla sin su privada', async () => {
+test('S47 R4-002: recuperar conserva el pase original o cambia solo su firma y kid', async () => {
   const almacen = crearAlmacenMemoria();
-  const a = await entrarEnVentana(entorno(undefined, {}, almacen));
+  const vieja = entorno(undefined, {}, almacen);
+  const a = await entrarEnVentana(vieja);
+  const otra = await entrarEnVentana(vieja);
+  const giroAnterior = await vieja.post('renovar', {}, otra.cookie);
+  assert.equal(giroAnterior.status, 200);
   const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
   const nueva = { kid: 'prueba-2', privada: par.privateKey, publica: par.publicKey };
   const instancia = (anterior) => entorno(undefined, { sesion: { ...configuracion().sesion,
@@ -277,14 +281,28 @@ test('S47 R1-001: recuperar usa el kid original y falla sin su privada', async (
     await recuperacion(await pedir(e, partes.with(indice, valor).join('.')), 409, noConfirmada);
   }
   const sinPrivada = instancia({ kid: firma.kid, publica: firma.publica });
+  const recuperada = await pedir(sinPrivada);
+  assert.equal(recuperada.status, 200);
+  const { pase } = await recuperada.clone().json();
+  const [cabecera, datos] = pase.split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(cabecera, 'base64url')), { alg: 'EdDSA', typ: 'JWT', kid: nueva.kid });
+  assert.equal(datos, a.pase.split('.')[1]);
+  assert.equal((await sinPrivada.sesiones.verificar(pase)).ok, true);
+  await recuperacion(recuperada, 200, { pase, vence: a.vence });
+
+  await recuperacion(await sinPrivada.post('renovar', {}, otra.cookie), 503, { motivo: 'servicio-no-disponible' });
+  const repetida = await e.post('renovar', {}, otra.cookie);
+  assert.equal(repetida.status, 200);
+  assert.deepEqual(repetida.headers.getSetCookie(), giroAnterior.headers.getSetCookie());
+  assert.equal(await repetida.text(), await giroAnterior.text());
+
+  instante = a.vence * 1_000 - 1;
+  await recuperacion(await pedir(sinPrivada), 200, { pase, vence: a.vence });
+  instante++;
   await recuperacion(await pedir(sinPrivada), 409, noConfirmada);
-  const giro = await sinPrivada.post('renovar', {}, a.cookie);
-  assert.equal(giro.status, 200);
-  assert.notEqual(parCookie(giro), a.cookie);
-  assert.equal(familia((await giro.json()).pase), familia(a.pase));
 });
 
-test('S47 R4-001: la gracia rechaza recuperar una cookie retirada pero repite el giro ordinario', async () => {
+test('S47 R4-001: la gracia pide una nueva lectura de cookies sin confirmar la retirada', async () => {
   const e = entorno();
   const a = await entrarEnVentana(e);
   const otra = await entrarEnVentana(e);
@@ -296,12 +314,18 @@ test('S47 R4-001: la gracia rechaza recuperar una cookie retirada pero repite el
   const nueva = parCookie(giro);
   assert.notEqual(nueva, a.cookie);
   const original = await giro.text();
+  const enGracia = { motivo: 'renovacion-en-gracia' };
+  await recuperacion(await renovar(a.cookie), 409, enGracia); // Todavía no llegó la respuesta con el sucesor.
   instante += 9_999;
-  await recuperacion(await renovar(a.cookie), 409, noConfirmada);
+  await recuperacion(await renovar(a.cookie), 409, enGracia); // Si se perdió, la retirada sigue sin confirmar.
+  await recuperacion(await e.post('renovar', { intento: a.intento }, a.cookie), 409, noConfirmada);
+  await recuperacion(await renovar(otra.cookie), 409, noConfirmada);
+  await recuperacion(await e.post('renovar', { intento: otra.intento }, `${a.cookie}; ${otra.vinculo}`), 409, noConfirmada);
   const repetida = await renovar(a.cookie, {});
   assert.equal(repetida.status, 200);
   assert.deepEqual(repetida.headers.getSetCookie(), giro.headers.getSetCookie());
   assert.equal(await repetida.text(), original);
+  await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence }); // Nuevo pedido tras instalar el sucesor.
   instante++;
   await recuperacion(await e.post('renovar', { intento: otra.intento }, `${a.cookie}; ${otra.vinculo}`), 409, noConfirmada);
   await recuperacion(await renovar(nueva), 200, { pase: a.pase, vence: a.vence });

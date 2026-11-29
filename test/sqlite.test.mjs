@@ -154,19 +154,24 @@ test('S47 SQLite: otra conexión respeta la gracia, el pase original, el vencimi
   const giro = await a('renovar', {}, cerrada.cookies);
   assert.equal(giro.status, 200);
   const nueva = giro.headers.getSetCookie()[0].split(';', 1)[0];
-  async function noConfirmada({ intento, cookies }) {
+  async function noConfirmada({ intento, cookies }, motivo = 'ingreso-no-confirmado') {
     const res = await b('renovar', { intento }, cookies);
     assert.equal(res.status, 409);
     assert.deepEqual(res.headers.getSetCookie(), []);
-    assert.equal(await res.text(), '{"motivo":"ingreso-no-confirmado"}');
+    assert.equal(await res.text(), JSON.stringify({ motivo }));
   }
   ahora += 9_999;
-  await noConfirmada(cerrada);
+  await noConfirmada(cerrada, 'renovacion-en-gracia');
+  await noConfirmada({ intento: vence.intento, cookies: `${cerrada.cookies.split('; ')[0]}; ${vence.cookies.split('; ')[1]}` });
   const repetida = await b('renovar', {}, cerrada.cookies);
   assert.equal(repetida.status, 200);
   assert.deepEqual(repetida.headers.getSetCookie(), giro.headers.getSetCookie());
   assert.equal(await repetida.text(), await giro.text());
   cerrada.cookies = `${nueva}; ${cerrada.cookies.split('; ')[1]}`;
+  const recuperada = await b('renovar', { intento: cerrada.intento }, cerrada.cookies);
+  assert.equal(recuperada.status, 200);
+  assert.deepEqual(recuperada.headers.getSetCookie(), []);
+  assert.equal(await recuperada.text(), JSON.stringify({ pase: cerrada.pase, vence: cerrada.vence }));
   ahora = vence.vence * 1_000;
   await noConfirmada(vence);
   ahora = fin - 1;

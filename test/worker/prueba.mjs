@@ -73,6 +73,9 @@ export default {
     const [nueva] = renovada.headers.getSetCookie();
     exigir(renovada.status === 200 && renovada.headers.getSetCookie().length === 1 &&
       nueva.startsWith('__Host-suti-renovacion=') && !cookie.includes(nueva.split(';', 1)[0]), 'La renovación normal no giró la cookie');
+    const retirada = await post('renovar', { intento: nonce }, cookie);
+    exigir(retirada.status === 409 && retirada.headers.getSetCookie().length === 0 &&
+      await retirada.text() === '{"motivo":"renovacion-en-gracia"}', 'No se distinguió la cookie retirada dentro de la gracia');
     const { pase } = await renovada.json();
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));
     const offline = await crearVerificadorPases(await jwks.json(), ahora);

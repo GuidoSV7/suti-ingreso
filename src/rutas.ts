@@ -357,7 +357,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         const vinculo = !pedido.headers.get('Cookie')?.includes(',') && leerCookie(pedido, INTENTO); // Evitar cookies combinadas.
         if (!secreto || !vinculo || !esValorNonce(intento)) return fallo(cabeceras, 409, 'ingreso-no-confirmado');
         const datos = await sesiones.recuperar(secreto, intento, vinculo);
-        if (datos === 'ingreso-no-confirmado') return fallo(cabeceras, 409, datos);
+        if (datos === 'ingreso-no-confirmado' || datos === 'renovacion-en-gracia') return fallo(cabeceras, 409, datos);
         if (!datos) return fallo(cabeceras, 401, 'sesion-invalida');
         return respuesta(cabeceras, 200, { pase: datos.pase, vence: datos.vence });
       }

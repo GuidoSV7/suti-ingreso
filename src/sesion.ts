@@ -132,10 +132,11 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const metadatos = vinculo.slice(0, vinculo.lastIndexOf('.'));
       if (!await crypto.subtle.verify('HMAC', claveRenovacion, mac, datosVinculo(metadatos, intento))) return 'ingreso-no-confirmado';
       const datos = await almacen.recuperar(await huellaSecreto(bytes), familia, leerReloj, kid);
-      if (!datos || datos === 'ingreso-no-confirmado') return datos;
-      const privada = (await firmaLista()).privadas.get(kid);
-      if (!privada || leerReloj() >= vence) return 'ingreso-no-confirmado';
-      const pase = await emitirPase({ ...datos, kid, emitido }, privada);
+      if (!datos || typeof datos === 'string') return datos;
+      const firma = await firmaLista();
+      const kidFirma = firma.privadas.has(kid) ? kid : activa.kid;
+      if (leerReloj() >= vence) return 'ingreso-no-confirmado';
+      const pase = await firmarRenovacion({ ...datos, kid: kidFirma, emitido }, firma);
       return leerReloj() < vence ? pase : 'ingreso-no-confirmado';
     },
     async cerrar(secreto) {
