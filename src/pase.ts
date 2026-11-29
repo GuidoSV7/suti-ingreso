@@ -41,7 +41,8 @@ function objeto(valor: unknown): valor is Record<string, unknown> {
 
 function jsonCodificado(valor: unknown): string { return base64url(utf8(JSON.stringify(valor))); }
 
-export function serializarExtra(extra: DatosExtra): string {
+export function serializarExtra(extra: DatosExtra | undefined): string {
+  if (extra === undefined) return 'null';
   const json = JSON.stringify(extra);
   if (json === undefined || !objeto(JSON.parse(json))) throw new TypeError('extra debe ser un objeto JSON');
   return json;
@@ -79,8 +80,8 @@ function verificarConLlaves(llaves: ReadonlyMap<string, CryptoKey>, reloj: () =>
     if (typeof sub !== 'string' || !sub || typeof familia !== 'string' || !familia || via !== 'google'
       || typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat < 0 || emitido - ahora > 30_000
       || typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp !== iat + PLAZO_PASE_SEG
-      || !objeto(extra)) return { ok: false, motivo: 'contenido' };
-    return { ok: true, usuario: sub, vence: exp, via, extra: extra as DatosExtra, familia, emitido, ahora };
+      || (extra !== undefined && !objeto(extra))) return { ok: false, motivo: 'contenido' };
+    return { ok: true, usuario: sub, vence: exp, via, extra: (extra ?? {}) as DatosExtra, familia, emitido, ahora };
   }
 
   const verificar: VerificarPase = async (pase) => {
@@ -143,7 +144,10 @@ export async function emitirPase(datos: DatosRenovacion, privada: CryptoKey) {
   const iat = Math.floor(datos.emitido / 1000);
   const vence = iat + PLAZO_PASE_SEG;
   const encabezado = jsonCodificado({ alg: 'EdDSA', typ: 'JWT', kid: datos.kid });
-  const cuerpo = jsonCodificado({ sub: datos.usuario, via: 'google', iat, exp: vence, familia: datos.familia, extra: JSON.parse(datos.extra) });
+  const extra: DatosExtra | null = JSON.parse(datos.extra);
+  const cuerpo = jsonCodificado({
+    sub: datos.usuario, via: 'google', iat, exp: vence, familia: datos.familia, ...(extra !== null && { extra }),
+  });
   const sinFirma = `${encabezado}.${cuerpo}`;
   const firma = await crypto.subtle.sign('Ed25519', privada, utf8(sinFirma));
   return { pase: `${sinFirma}.${base64url(new Uint8Array(firma))}`, vence };

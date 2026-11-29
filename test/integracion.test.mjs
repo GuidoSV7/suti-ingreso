@@ -146,6 +146,70 @@ test('ventana y formulario consumen un desafío ligado y comparten identidad, pa
   assert.deepEqual(await quien.json(), identidad);
 });
 
+test('S50: extra recibe solo la identidad interna y el booleano firmado; no se invoca al rechazar ni al renovar', async () => {
+  const llamadas = [];
+  const config = configuracion().sesion;
+  const e = entorno(undefined, { sesion: { ...config, extra: async (...args) => {
+    llamadas.push(args);
+    return { correoVerificado: args[1]?.correoVerificado };
+  } } });
+  let usuario;
+  for (const [email_verified, esperado, modo, email] of [
+    [true, true, 'ventana', 'persona@example.test'], [false, false, 'ventana', 'persona@example.test'],
+    ['true', false, 'ventana', 'persona@example.test'], [undefined, false, 'ventana', 'persona@example.test'],
+    [1, false, 'ventana', 'persona@example.test'], [true, true, 'redireccion', undefined],
+  ]) {
+    const reto = await e.desafio(modo);
+    const cuerpo = { nonce: reto.nonce, email, email_verified };
+    const antes = llamadas.length;
+    if (modo === 'ventana') {
+      const falsa = await google.comprobante({ cuerpo, firmarCon: 'ajena' });
+      const rechazo = await e.post('ventana', { credential: falsa }, reto.cookie);
+      assert.equal(rechazo.status, 401);
+      assert.equal(await rechazo.text(), '{"motivo":"comprobante-invalido"}');
+      assert.deepEqual(rechazo.headers.getSetCookie(), []);
+      assert.equal(llamadas.length, antes);
+    }
+    const credential = await google.comprobante({ cuerpo });
+    const entrada = modo === 'ventana' ? await e.post(modo, { credential }, reto.cookie)
+      : await e.form(credential, `${reto.cookie}; g_csrf_token=doble-envio`);
+    assert.equal(entrada.status, modo === 'ventana' ? 200 : 303);
+    assert.equal(llamadas.length, antes + 1);
+    const renovada = await e.post('renovar', {}, parCookie(entrada));
+    assert.equal(renovada.status, 200);
+    const { pase } = await renovada.json();
+    const resultado = await e.sesiones.verificar(pase);
+    assert.equal(resultado.ok, true);
+    usuario ??= resultado.usuario;
+    assert.deepEqual(llamadas.at(-1), [usuario, { correoVerificado: esperado }]);
+    assert.deepEqual(resultado.extra, { correoVerificado: esperado });
+    assert.equal(llamadas.length, antes + 1);
+  }
+});
+
+test('S52: con claveCorreo, el correo firmado se lee solo desde el servicio de sesión y no se registra', async (t) => {
+  const registros = ['debug', 'info', 'log', 'warn', 'error'].map((nivel) => t.mock.method(console, nivel, () => {}));
+  const correo = 'persona@example.test';
+  const config = configuracion().sesion;
+  const e = entorno(undefined, { sesion: { ...config, claveCorreo: new Uint8Array(32).fill(3) } });
+  const reto = await e.desafio('ventana');
+  const credential = await google.comprobante({ cuerpo: { nonce: reto.nonce, email: correo, email_verified: true } });
+  const entrada = await e.post('ventana', { credential }, reto.cookie);
+  assert.equal(entrada.status, 200);
+  const { pase, vence } = await entrada.json();
+  const { usuario } = await e.sesiones.verificar(pase);
+  assert.equal(await e.sesiones.correoDe(usuario), correo);
+  const quien = await e.pedido('/ingreso/quien-soy', { headers: { Authorization: `Bearer ${pase}` } });
+  assert.equal(quien.status, 200);
+  assert.deepEqual(await quien.json(), { usuario, vence, via: 'google', extra: { red: 'prueba' } });
+  const ruta = await e.pedido('/ingreso/correoDe', { headers: { Authorization: `Bearer ${pase}` } });
+  assert.equal(ruta.status, 404);
+  assert.equal(await ruta.text(), '{"motivo":"ruta-no-encontrada"}');
+  assert.deepEqual(ruta.headers.getSetCookie(), []);
+  assert.ok(!JSON.stringify(entrada.headers.getSetCookie()).includes(correo));
+  assert.deepEqual(registros.map((registro) => registro.mock.callCount()), [0, 0, 0, 0, 0]);
+});
+
 const familia = (pase) => JSON.parse(Buffer.from(pase.split('.')[1], 'base64url')).familia;
 
 async function resultadoCierre(res, status, id) {

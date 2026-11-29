@@ -4,7 +4,7 @@ import { createServer as crearHttp } from 'node:http';
 import { createServer as crearHttps } from 'node:https';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { crearAlmacenMemoria, crearServidorIngreso } from '../dist/servidor.js';
+import { crearAlmacenMemoria, crearServidorIngreso } from '@suti/ingreso/servidor';
 import { adaptarNode } from './http.mjs';
 
 class ErrorConfiguracion extends Error {}
@@ -24,7 +24,7 @@ function validarConfiguracion({ origen, clienteGoogle, modo }) {
   }
 }
 
-export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy = false, tls, fetchGoogle, ahora = Date.now }) {
+export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy = false, tls, fetchGoogle, ahora: reloj = Date.now }) {
   validarConfiguracion({ origen, clienteGoogle, modo });
   if (proxy ? tls !== undefined : !tls?.cert || !tls?.key) throw new ErrorConfiguracion(avisoTransporte);
   const html = 'text/html; charset=utf-8';
@@ -32,7 +32,7 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
   const archivos = [
     ['/', './index.html', html],
     ['/pagina.mjs', './pagina.mjs', js],
-    ['/dist/navegador.js', '../dist/navegador.js', js],
+    ['/modulos/ingreso-navegador.js', import.meta.resolve('@suti/ingreso/navegador'), js],
   ];
   const recursos = new Map(await Promise.all(archivos.map(async ([ruta, archivo, tipo]) => [ruta, {
     cuerpo: await readFile(new URL(archivo, import.meta.url)), tipo,
@@ -43,15 +43,16 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
 
   const { publicKey, privateKey } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
   const conexiones = new WeakMap();
+  const almacen = crearAlmacenMemoria();
   const { atender: rutas, sesiones } = crearServidorIngreso({
     google: { cliente: clienteGoogle, fetch: fetchGoogle },
     sesion: {
-      almacen: crearAlmacenMemoria(),
+      almacen,
       firma: { kid: crypto.randomUUID(), publica: publicKey, privada: privateKey },
       claveSub: crypto.getRandomValues(new Uint8Array(32)),
       claveRenovacion: crypto.getRandomValues(new Uint8Array(32)),
     },
-    origenes: [origen], paginaRedireccion: '/', ahora,
+    origenes: [origen], paginaRedireccion: '/', ahora: reloj,
     claveConexion: (pedido) => conexiones.get(pedido),
   });
   await sesiones.jwks();
@@ -75,6 +76,19 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
     return rutas(pedido);
   });
   const servidor = proxy ? crearHttp(atender) : crearHttps(tls, atender);
+  let depuracion;
+  servidor.on('listening', () => {
+    if (!servidor.listening || depuracion !== undefined) return;
+    depuracion = setInterval(() => {
+      if (servidor.listening) almacen.depurar(reloj());
+    }, 60 * 60 * 1000).unref();
+  });
+  servidor.on('close', () => {
+    // Se puede volver a escuchar antes de que termine el drenaje anterior.
+    if (servidor.listening || depuracion === undefined) return;
+    clearInterval(depuracion);
+    depuracion = undefined;
+  });
   return {
     servidor,
     async escuchar(puerto) {

@@ -80,6 +80,36 @@ test('correo opcional: AES-GCM con nonce distinto y ligado a la identidad', asyn
   }
 });
 
+test('S52: correoDe solo existe con clave y devuelve null sin registro, tras borrar o con clave incorrecta', async () => {
+  const { config, sesion } = await preparar();
+  const correo = 'persona@example.invalid';
+  const claveCorreo = new Uint8Array(32).fill(1);
+  const privada = crearSesiones({ ...config, claveCorreo });
+  assert.equal('correoDe' in sesion, false);
+  const sinCorreo = await sesion.entrar({ sub: 'sin-clave', correo });
+  assert.equal(await privada.correoDe(await usuario(sesion, sinCorreo.pase)), null);
+  assert.equal(await privada.correoDe('inexistente'), null);
+  const entrada = await privada.entrar({ sub: 'con-clave', correo });
+  const id = await usuario(privada, entrada.pase);
+  assert.equal(await privada.correoDe(id), correo);
+  await privada.entrar({ sub: 'con-clave' });
+  assert.equal(await privada.correoDe(id), correo);
+  const otraClave = crearSesiones({ ...config, claveCorreo: new Uint8Array(32).fill(2) });
+  assert.equal(await otraClave.correoDe(id), null);
+  await privada.borrarPersona(id);
+  assert.equal(await privada.correoDe(id), null);
+  assert.equal(await privada.renovar(entrada.secreto), null);
+});
+
+test('S52: falla al construir si se pidió correo y el almacén no puede leerlo', async () => {
+  const { config } = await preparar();
+  const { leerCorreo: _, ...almacen } = config.almacen;
+  assert.equal('correoDe' in crearSesiones({ ...config, almacen }), false);
+  assert.throws(() => crearSesiones({ ...config, almacen, claveCorreo: clave() }), {
+    name: 'TypeError', message: 'El almacén debe implementar leerCorreo cuando se configura claveCorreo',
+  });
+});
+
 test('gracia exacta de 10 segundos, incluso tras otro giro y cambio de llave; replay revoca solo su familia', async () => {
   const { config, sesion, avanzar, renovaciones } = await preparar();
   const gemela = crearSesiones(config);

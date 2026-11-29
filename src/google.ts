@@ -1,3 +1,5 @@
+import type { PersonaVerificada } from './sesion.js';
+
 const URL_LLAVES = 'https://www.googleapis.com/oauth2/v3/certs';
 const LIMITE_COMPROBANTE = 16 * 1024;
 const LIMITE_JWKS = 64 * 1024;
@@ -25,7 +27,7 @@ export type MotivoGoogle =
   | 'nonce-invalido' | 'google-no-disponible' | 'verificacion-no-disponible';
 
 type Rechazo = { ok: false; motivo: MotivoGoogle };
-export type ResultadoGoogle = Rechazo | { ok: true; persona: { sub: string; correo?: string } };
+export type ResultadoGoogle = Rechazo | { ok: true; persona: PersonaVerificada & { correoVerificado: boolean } };
 
 function rechazar(motivo: MotivoGoogle): Rechazo {
   return { ok: false, motivo };
@@ -306,7 +308,8 @@ export function crearVerificadorGoogle({
       const consumido = await conPlazo(Promise.resolve(consumir(nonce)), PLAZO_NONCE);
       if (consumido === undefined) return rechazar('verificacion-no-disponible');
       if (consumido !== true) return rechazar('nonce-invalido');
-      return { ok: true, persona: email_verified === true && texto(email) ? { sub, correo: email } : { sub } };
+      const correoVerificado = email_verified === true;
+      return { ok: true, persona: { sub, correoVerificado, ...(correoVerificado && texto(email) && { correo: email }) } };
     } catch {
       return rechazar('verificacion-no-disponible');
     }

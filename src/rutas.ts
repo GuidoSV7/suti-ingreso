@@ -1,12 +1,12 @@
 import type { ResultadoRecuperacion } from './almacen.js';
 import { crearLimiteInvalidos, resolverConexion, type ResolverClaveConexion } from './limites.js';
 import { crearAlmacenNoncesMemoria, type AlmacenNonces, type ModoIngreso } from './nonce.js';
-import type { CredencialCierre, PaseSesion } from './sesion.js';
+import type { CredencialCierre, PaseSesion, PersonaVerificada } from './sesion.js';
 
 export { crearAlmacenNoncesMemoria, type AlmacenNonces, type DesafioNonce, type ModoIngreso } from './nonce.js';
 
 type Resultado<T> = T | Promise<T>;
-export interface PersonaGoogleRutas { sub: string; correo?: string }
+export type PersonaGoogleRutas = PersonaVerificada;
 export interface EmisionRutas { pase: string; vence: number; secreto: string }
 export type ValidarGoogleRutas = (
   comprobante: string,

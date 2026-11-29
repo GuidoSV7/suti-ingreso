@@ -1,5 +1,7 @@
 const codificador = new TextEncoder();
 const decodificador = new TextDecoder('utf-8', { fatal: true });
+// En el correo, un U+FEFF inicial es parte del texto cifrado, no una marca de transporte.
+const decodificadorCorreo = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function utf8(texto: string) { return codificador.encode(texto); }
 export function deUtf8(bytes: Uint8Array) { return decodificador.decode(bytes); }
@@ -48,14 +50,30 @@ export async function secretoSucesor(clave: CryptoKey, anterior: Uint8Array<Arra
 }
 
 export function importarCorreo(clave: Uint8Array<ArrayBuffer>) {
-  return crypto.subtle.importKey('raw', clave, 'AES-GCM', false, ['encrypt']);
+  return crypto.subtle.importKey('raw', clave, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+function parametrosCorreo(huella: string, iv: Uint8Array<ArrayBuffer>): AesGcmParams {
+  return { name: 'AES-GCM', iv, additionalData: utf8(`suti:correo:v1\0${huella}`) };
 }
 
 export async function cifrarCorreo(clave: CryptoKey, huella: string, correo: string): Promise<string> {
   const iv = aleatorio(12);
-  const additionalData = utf8(`suti:correo:v1\0${huella}`);
-  const cifrado = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, clave, utf8(correo));
+  const cifrado = await crypto.subtle.encrypt(parametrosCorreo(huella, iv), clave, utf8(correo));
   return `v1.${base64url(iv)}.${base64url(new Uint8Array(cifrado))}`;
+}
+
+export async function descifrarCorreo(clave: CryptoKey, huella: string, guardado: string): Promise<string | null> {
+  const partes = guardado.split('.');
+  if (partes.length !== 3 || partes[0] !== 'v1') return null;
+  const iv = deBase64url(partes[1]);
+  const cifrado = deBase64url(partes[2]);
+  if (iv?.byteLength !== 12 || !cifrado || cifrado.byteLength < 16) return null;
+  try {
+    return decodificadorCorreo.decode(await crypto.subtle.decrypt(parametrosCorreo(huella, iv), clave, cifrado));
+  } catch {
+    return null;
+  }
 }
 
 export function instante(reloj: () => number): number {

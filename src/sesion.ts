@@ -1,7 +1,7 @@
 import { datosRenovacion, PLAZO_RENOVACION_MS } from './almacen.js';
 import type { AlmacenSesion, DatosRenovacion, ObjetivoCierre, ResultadoRecuperacion } from './almacen.js';
 import {
-  aleatorio, base64url, cifrarCorreo, deBase64url, huellaSecreto, huellaSub, importarCorreo, importarHmac,
+  aleatorio, base64url, cifrarCorreo, deBase64url, descifrarCorreo, huellaSecreto, huellaSub, importarCorreo, importarHmac,
   instante, leerSecreto, materialClave, secretoSucesor, utf8,
 } from './cripto-sesion.js';
 import { emitirPase, PLAZO_PASE_SEG, prepararFirma, serializarExtra } from './pase.js';
@@ -17,10 +17,16 @@ export interface ConfigSesion {
   claveCorreo?: Uint8Array;
   /** Milisegundos Unix; por defecto, Date.now. */
   reloj?: () => number;
-  extra?: (usuario: string) => DatosExtra | Promise<DatosExtra>;
+  extra?: (usuario: string, contexto: ContextoIngreso) => DatosExtra | undefined | Promise<DatosExtra | undefined>;
 }
 
-export interface PersonaVerificada { sub: string; correo?: string }
+export interface ContextoIngreso { correoVerificado: boolean }
+export interface PersonaVerificada {
+  sub: string;
+  /** Solo pasar el correo si ya se verificó. */
+  correo?: string;
+  correoVerificado?: boolean;
+}
 export interface CredencialesSesion { pase: string; vence: number; secreto: string }
 export type CredencialCierre = { pase: string } | { secreto: string };
 export type PaseSesion = Pick<CredencialesSesion, 'pase' | 'vence'>;
@@ -36,6 +42,8 @@ export interface Sesiones {
   verificar(pase: string): Promise<VerificacionPase>;
   jwks(): Promise<Jwks>;
   borrarPersona(usuario: string): Promise<void>;
+  /** Solo existe al configurar claveCorreo. No se expone por HTTP. */
+  correoDe?(usuario: string): Promise<string | null>;
 }
 
 function esIdentificador(valor: unknown): valor is string {
@@ -57,6 +65,9 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
   const sub = materialClave(config.claveSub, 'claveSub');
   const renovacion = materialClave(config.claveRenovacion, 'claveRenovacion');
   const correo = config.claveCorreo === undefined ? undefined : materialClave(config.claveCorreo, 'claveCorreo');
+  if (correo && typeof almacen.leerCorreo !== 'function') {
+    throw new TypeError('El almacén debe implementar leerCorreo cuando se configura claveCorreo');
+  }
 
   let llaves: ReturnType<typeof prepararFirma> | undefined;
   let secretos: ReturnType<typeof importarSecretos> | undefined;
@@ -78,7 +89,15 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
     return emitirPase(datos, privada);
   }
 
+  async function correoDe(usuario: string): Promise<string | null> {
+    const guardado = await almacen.leerCorreo!(usuario);
+    if (!guardado) return null;
+    const { claveCorreo } = await secretosListos();
+    return descifrarCorreo(claveCorreo!, guardado.huellaSub, guardado.correoCifrado);
+  }
+
   return {
+    ...(correo && { correoDe }),
     async entrar(persona, intento) {
       if (typeof persona.sub !== 'string' || !persona.sub || /[\uD800-\uDFFF]/u.test(persona.sub)) {
         throw new TypeError('sub verificado inválido');
@@ -91,7 +110,7 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const usuario = await almacen.guardarPersona({
         usuario: base64url(aleatorio(16)), huellaSub: huella, ...(correoCifrado === undefined ? {} : { correoCifrado }),
       });
-      const extra = serializarExtra(calcularExtra ? await calcularExtra(usuario) : {});
+      const extra = serializarExtra(await calcularExtra?.(usuario, { correoVerificado: persona.correoVerificado === true }));
       const secreto = aleatorio(32);
       const huellaInicial = await huellaSecreto(secreto);
       const ahora = leerReloj();

@@ -9,10 +9,12 @@ export interface PersonaGuardada {
   correoCifrado?: string;
 }
 
+export type CorreoGuardado = Pick<PersonaGuardada, 'huellaSub'> & { correoCifrado: string };
+
 export interface FamiliaNueva {
   familia: string;
   usuario: string;
-  /** JSON del objeto extra, fijo para esta familia. */
+  /** JSON del objeto extra, fijo para esta familia; «null» representa su ausencia. */
   extra: string;
   /** Vencimiento de la renovación, en milisegundos Unix. */
   vence: number;
@@ -36,6 +38,8 @@ export type OperacionRenovacion = { sucesora: string } | { familia: string; reco
 export interface AlmacenSesion {
   /** Crea por huella única o devuelve el usuario existente; actualiza solo si hay correo cifrado. */
   guardarPersona(propuesta: PersonaGuardada): Pendiente<string>;
+  /** Devuelve el correo cifrado y su huella asociada, o null. Requerido si se configura claveCorreo. */
+  leerCorreo?(usuario: string): Pendiente<CorreoGuardado | null>;
   /** Inserta familia y primera huella juntas; devuelve false si ya no existe el usuario. */
   crearFamilia(familia: FamiliaNueva, huella: string): Pendiente<boolean>;
   /** Gira, repite o revoca. Lee el reloj síncrono dentro de la operación, después de obtener exclusividad. Nunca recibe el secreto. */
@@ -124,6 +128,11 @@ export function crearAlmacenMemoria(): AlmacenSesion {
       personas.set(propuesta.usuario, { ...propuesta });
       porSub.set(propuesta.huellaSub, propuesta.usuario);
       return propuesta.usuario;
+    },
+    leerCorreo(usuario) {
+      const persona = personas.get(usuario);
+      if (persona?.correoCifrado === undefined) return null;
+      return { huellaSub: persona.huellaSub, correoCifrado: persona.correoCifrado };
     },
     crearFamilia(nueva, huella) {
       if (!personas.has(nueva.usuario)) return false;

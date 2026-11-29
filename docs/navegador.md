@@ -1,13 +1,13 @@
 # Ingreso en el navegador
 
-Serví `dist/navegador.js` como módulo ES. `crearIngreso` no llama al servidor ni carga Google por sí sola. Usá una instancia por página para la sesión y un contenedor dedicado al botón.
+Importá `crearIngreso` de `@suti/ingreso/navegador`. Si servís módulos ES sin empaquetador, usá un mapa de importación que resuelva ese nombre a la URL del módulo, como en el [ejemplo](../ejemplo/). `crearIngreso` no llama al servidor ni carga Google por sí sola. Usá una instancia por página para la sesión y un contenedor dedicado al botón.
 
 ```html
 <div id="boton-google"></div>
 <button id="cerrar" type="button">Cerrar sesión</button>
 <p id="estado" role="status"></p>
 <script type="module">
-  import { crearIngreso } from './navegador.js';
+  import { crearIngreso } from '@suti/ingreso/navegador';
 
   const ingreso = crearIngreso({ clienteGoogle: 'TU_CLIENTE.apps.googleusercontent.com' });
   const boton = document.querySelector('#boton-google');

@@ -1,4 +1,4 @@
-import { crearIngreso } from '../dist/navegador.js';
+import { crearIngreso } from '@suti/ingreso/navegador';
 
 export async function montarPagina(documento = document, pedir = fetch) {
   const estado = documento.getElementById('estado');

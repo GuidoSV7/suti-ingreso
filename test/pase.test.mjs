@@ -55,6 +55,49 @@ test('pase Ed25519: claims, forma de verificación offline y vencimiento exacto 
   assert.deepEqual(await verificar(pase), { ok: false, motivo: 'vencido' });
 });
 
+test('S51: omite extra sin valor en el JWT inicial, recuperado y renovado, pero conserva un objeto vacío explícito', async () => {
+  const inicio = 1_800_000_000_000;
+  let ahora = inicio + 123;
+  const base = config(await firma('sin-extra'), () => ahora);
+  const intento = Buffer.alloc(16, 1).toString('base64url');
+  const sesiones = crearSesiones({ ...base, extra: undefined });
+  const entrada = await sesiones.entrar({ sub: 'de-google' }, intento);
+  const [header, cuerpo, firmaJwt] = partes(entrada.pase);
+  assert.equal(partes(entrada.pase).length, 3);
+  assert.equal(Buffer.from(firmaJwt, 'base64url').length, 64);
+  assert.deepEqual(leer(header), { alg: 'EdDSA', kid: 'sin-extra', typ: 'JWT' });
+  const { sub, familia } = leer(cuerpo);
+  const iat = inicio / 1000;
+  assert.deepEqual(leer(cuerpo), { sub, via: 'google', iat, exp: iat + 900, familia });
+  const verificar = await crearVerificadorPases(await sesiones.jwks(), () => ahora);
+  assert.deepEqual(await verificar(entrada.pase), { ok: true, usuario: sub, vence: iat + 900, via: 'google', extra: {} });
+  ahora += 1000;
+  assert.deepEqual(await sesiones.recuperar(entrada.secreto, intento, entrada.vinculoIntento), { pase: entrada.pase, vence: iat + 900 });
+  const giro = await sesiones.renovar(entrada.secreto);
+  assert.deepEqual(leer(partes(giro.pase)[1]), { sub, via: 'google', iat: iat + 1, exp: iat + 901, familia });
+  const vacio = await crearSesiones({ ...base, extra: () => ({}) }).entrar({ sub: 'de-google' });
+  assert.deepEqual(leer(partes(vacio.pase)[1]).extra, {});
+  const sinValor = await crearSesiones({ ...base, extra: async () => undefined }).entrar({ sub: 'de-google' });
+  assert.ok(!Object.hasOwn(leer(partes(sinValor.pase)[1]), 'extra'));
+});
+
+test('S51: ni el verificador ni la opción extra admiten valores JSON que no sean objetos', async () => {
+  const reloj = () => 1_800_000_000_000;
+  const llave = await firma('validar-extra');
+  const base = config(llave, reloj);
+  const sesiones = crearSesiones(base);
+  const entrada = await sesiones.entrar({ sub: 'de-google' });
+  const [cabecera, cuerpo] = partes(entrada.pase);
+  for (const extra of [null, [], 'texto', 1, false]) {
+    const sinFirma = `${cabecera}.${codificar({ ...leer(cuerpo), extra })}`;
+    const firmaJwt = await crypto.subtle.sign('Ed25519', llave.privada, new TextEncoder().encode(sinFirma));
+    assert.deepEqual(await sesiones.verificar(`${sinFirma}.${Buffer.from(firmaJwt).toString('base64url')}`),
+      { ok: false, motivo: 'contenido' });
+    const noAdmite = crearSesiones({ ...base, extra: () => extra });
+    await assert.rejects(noAdmite.entrar({ sub: 'de-google' }), { name: 'TypeError', message: 'extra debe ser un objeto JSON' });
+  }
+});
+
 test('R4-001: tolera 30 segundos de desfase de emisión sin mover el vencimiento', async () => {
   const cambioDeSegundo = 1_800_000_000_000;
   const sesiones = crearSesiones(config(await firma('reloj'), () => cambioDeSegundo + 50));

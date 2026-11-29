@@ -1,6 +1,8 @@
 # Ejemplo HTTPS de ingreso con Google
 
-Este ejemplo usa Node 20 o más nuevo. Sirve la página y las rutas en **el mismo origen**, por lo que no necesita un servidor de archivos separado. El almacén y las llaves de sesión viven en memoria: al reiniciar se pierden las cuentas de prueba y las sesiones. No es una configuración de producción para la librería.
+Este ejemplo usa Node 20 o más nuevo. Sirve la página y las rutas en **el mismo origen**, por lo que no necesita un servidor de archivos separado. El servidor importa `@suti/ingreso/servidor`; la página importa `@suti/ingreso/navegador` mediante un mapa de importación. El almacén y las llaves de sesión viven en memoria: al reiniciar se pierden las cuentas de prueba y las sesiones. No es una configuración de producción para la librería.
+
+La librería no programa la depuración. El ejemplo llama a `almacen.depurar(reloj())` una vez por hora mientras el servidor escucha y cancela el intervalo al cerrarlo.
 
 ## 1. Preparar el cliente web de Google (O2)
 

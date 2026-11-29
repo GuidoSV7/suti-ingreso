@@ -5,7 +5,7 @@ import { codificarParte, crearGoogleFalso } from './falso-google.mjs';
 
 const instante = 1_800_000_000_000;
 const google = await crearGoogleFalso({ ahora: () => instante });
-const correcto = { ok: true, persona: { sub: 'persona-google' } };
+const correcto = { ok: true, persona: { sub: 'persona-google', correoVerificado: false } };
 const rechazo = (motivo) => ({ ok: false, motivo });
 
 function entorno() {
@@ -42,12 +42,14 @@ test('acepta los dos emisores y solo expone el correo verificado, sin sustituir 
   const segundo = await google.comprobante({ cuerpo: {
     ...datos, iss: 'accounts.google.com', nonce: 'otro', email_verified: 'true',
   } });
-  e.nonces.add('otro');
+  const sinCorreo = await google.comprobante({ cuerpo: { nonce: 'sin-correo', email_verified: true } });
+  e.nonces.add('otro').add('sin-correo');
   assert.deepEqual(await e.validar(primero), { ok: true, persona: {
-    ...correcto.persona, correo: 'correo@example.test',
+    ...correcto.persona, correoVerificado: true, correo: 'correo@example.test',
   } });
   assert.deepEqual(await e.validar(segundo), correcto);
-  assert.deepEqual(e.consumos, ['nonce-prueba', 'otro']);
+  assert.deepEqual(await e.validar(sinCorreo), { ok: true, persona: { ...correcto.persona, correoVerificado: true } });
+  assert.deepEqual(e.consumos, ['nonce-prueba', 'otro', 'sin-correo']);
   assert.equal(e.nonces.size, 0);
   assert.equal(e.pedidos, 1);
 });

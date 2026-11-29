@@ -1,5 +1,5 @@
 import { datosRenovacion, decidirRenovacion, familiaCerrable, PLAZO_RENOVACION_MS } from './almacen.js';
-import type { AlmacenSesion, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
+import type { AlmacenSesion, CorreoGuardado, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
 
 type ParametroSQLite = string | number | null;
 
@@ -67,6 +67,10 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
     ON CONFLICT(huella_sub) DO UPDATE SET correo_cifrado = COALESCE(excluded.correo_cifrado, suti_personas.correo_cifrado)
     RETURNING usuario
   `);
+  const leerCorreo = db.prepare(`
+    SELECT huella_sub AS huellaSub, correo_cifrado AS correoCifrado FROM suti_personas
+    WHERE usuario = ? AND correo_cifrado IS NOT NULL
+  `);
   const crearFamilia = db.prepare(`
     INSERT INTO suti_familias (familia, usuario, extra, vence)
     SELECT ?, usuario, ?, ? FROM suti_personas WHERE usuario = ?
@@ -118,6 +122,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
       const fila = guardarPersona.get(persona.usuario, persona.huellaSub, persona.correoCifrado ?? null) as { usuario: string };
       return fila.usuario;
     },
+    leerCorreo(usuario) { return (leerCorreo.get(usuario) as CorreoGuardado | undefined) ?? null; },
     crearFamilia(familia, huella) {
       return transaccion(() => {
         const resultado = crearFamilia.run(familia.familia, familia.extra, familia.vence, familia.usuario);

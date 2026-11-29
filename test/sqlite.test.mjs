@@ -72,6 +72,28 @@ test('dos conexiones comparten unicidad, rotación, revocación y disposición p
   assert.notEqual((await b.verificar((await c.entrar({ sub: 'uno' })).pase)).usuario, id);
 });
 
+test('S52 SQLite: otra conexión descifra y ve las actualizaciones y el borrado por usuario', async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { publicKey: publica, privateKey: privada } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const config = { reloj: () => 1_800_000_000_000, firma: { kid: 'correo', publica, privada },
+    claveSub: new Uint8Array(32).fill(1), claveRenovacion: new Uint8Array(32).fill(2), claveCorreo: new Uint8Array(32).fill(3) };
+  const a = crearSesiones({ ...config, almacen: sqlite.abrir().almacen });
+  const b = crearSesiones({ ...config, almacen: sqlite.abrir({ bigint: true }).almacen });
+  const entrada = await a.entrar({ sub: 'uno' });
+  const { usuario } = await a.verificar(entrada.pase);
+  assert.equal(await b.correoDe(usuario), null);
+  for (const correo of ['uno@example.test', 'otra@example.test']) {
+    await a.entrar({ sub: 'uno', correo });
+    assert.equal(await b.correoDe(usuario), correo);
+  }
+  const renovada = await b.renovar(entrada.secreto);
+  assert.ok(!Object.hasOwn(JSON.parse(Buffer.from(renovada.pase.split('.')[1], 'base64url')), 'extra'));
+  await b.borrarPersona(usuario);
+  assert.equal(await a.correoDe(usuario), null);
+  assert.equal(await a.renovar(renovada.secreto), null);
+});
+
 test('R3-001: con lecturas BigInt se respeta la gracia y renovar tras cerrar devuelve null', async (t) => {
   const sqlite = await preparar(t);
   if (!sqlite) return;

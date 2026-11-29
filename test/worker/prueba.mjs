@@ -19,7 +19,9 @@ export default {
     }, true, ['sign', 'verify']);
     const googleJwk = { ...await crypto.subtle.exportKey('jwk', google.publicKey), kid: 'falsa' };
     const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
-    const { atender } = crearServidorIngreso({
+    let llamadasExtra = 0;
+    const correo = 'worker@example.test';
+    const { atender, sesiones } = crearServidorIngreso({
       origenes: [origen], paginaRedireccion: '/', ahora,
       // Cabecera simulada de un ingreso confiable y clave larga para ejercitar Web Crypto.
       claveConexion(pedido) {
@@ -34,6 +36,11 @@ export default {
       sesion: {
         firma: { kid: 'worker', privada: par.privateKey, publica: par.publicKey }, almacen: crearAlmacenMemoria(),
         claveSub: new Uint8Array(32).fill(4), claveRenovacion: new Uint8Array(32).fill(5),
+        claveCorreo: new Uint8Array(32).fill(6),
+        extra(usuario, contexto) {
+          exigir(usuario !== 'persona' && JSON.stringify(contexto) === '{"correoVerificado":true}', 'Contexto de extra incorrecto');
+          llamadasExtra++;
+        },
       },
     });
     const post = (ruta, datos, Cookie) => atender(new Request(`${origen}/ingreso/${ruta}`, {
@@ -57,6 +64,7 @@ export default {
     const parte = (valor) => base64url(utf8.encode(JSON.stringify(valor)));
     const datos = `${parte({ alg: 'RS256', kid: 'falsa' })}.${parte({
       iss: 'accounts.google.com', aud: cliente, sub: 'persona', nonce, exp: ahora() / 1000 + 60,
+      email: correo, email_verified: true,
     })}`;
     const firma = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', google.privateKey, utf8.encode(datos));
     const entrada = await post('ventana', { credential: `${datos}.${base64url(new Uint8Array(firma))}` }, cookieReto);
@@ -85,10 +93,15 @@ export default {
     const { pase } = await renovada.json();
     const jwks = await atender(new Request(`${origen}/.well-known/jwks.json`));
     const offline = await crearVerificadorPases(await jwks.json(), ahora);
-    exigir((await offline(pase)).ok, 'Pase no verificable en workerd');
+    const identidad = await offline(pase);
+    exigir(identidad.ok, 'Pase no verificable en workerd');
+    exigir(llamadasExtra === 1, 'La renovación no debe recalcular extra');
+    exigir(await sesiones.correoDe(identidad.usuario) === correo, 'No se pudo leer el correo desde el servidor');
+    const cuerpo = JSON.parse(atob(pase.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
+    exigir(!Object.hasOwn(cuerpo, 'extra'), 'El pase incluye extra aunque no se definió');
+    const { familia } = cuerpo;
     instante += 900_000;
     exigir((await offline(pase)).motivo === 'vencido', 'El pase vencido sigue autenticando');
-    const { familia } = JSON.parse(atob(pase.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
     const cerrar = await post('cerrar', { pase });
     exigir(cerrar.status === 200 && cerrar.headers.getSetCookie().length === 0, 'El cierre expirado no es seguro');
     exigir(await cerrar.text() === JSON.stringify({ estado: 'cerrado', familia }), 'Familia cerrada incorrecta');

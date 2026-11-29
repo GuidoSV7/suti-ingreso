@@ -1,12 +1,12 @@
 # Verificar un comprobante de Google
 
-`crearVerificadorGoogle({ cliente, consumirNonce })` devuelve `validar(comprobante, contexto?)`.
+Importá `crearVerificadorGoogle` de `@suti/ingreso/servidor`. `crearVerificadorGoogle({ cliente, consumirNonce })` devuelve `validar(comprobante, contexto?)`.
 Usá una instancia por cliente de Google para compartir la caché de llaves entre pedidos.
 `cliente` es el identificador público del cliente web de Google; no hace falta un secreto de Google.
 
 El servidor de ingreso emite un nonce al azar, lo liga al cliente que lo pidió y le da cinco minutos de vigencia. El verificador exige el nonce del comprobante y solo llama al consumidor después de comprobar la firma y los demás campos. El consumidor debe comprobar el vínculo y el vencimiento y gastar el nonce en una sola operación atómica. En una ruta HTTP, `contexto.consumirNonce` reemplaza al consumidor configurado y permite ligarlo al pedido actual. Si no existe, ya venció o ya se gastó, el consumidor devuelve `false`; si falla el almacén, debe lanzar o rechazar su promesa.
 
-El resultado válido es `{ ok: true, persona: { sub, correo? } }`. Identificá a la persona por `sub`, nunca por `correo`. La propiedad `correo` solo se entrega si Google firmó `email_verified: true`; el verificador no conserva ni registra el correo ni el comprobante. No los escribas en el registro de la aplicación.
+El resultado válido es `{ ok: true, persona: { sub, correoVerificado, correo? } }`. Identificá a la persona por `sub`, nunca por `correo`. `correoVerificado` es `true` solo si Google firmó `email_verified: true`, incluso si no envió el correo. La propiedad `correo` solo se entrega si, además, `email` es una cadena no vacía. `sesion.extra` solo recibe el identificador interno y el booleano, nunca el correo. El verificador no conserva ni registra el correo ni el comprobante. No los escribas en el registro de la aplicación.
 
 En un rechazo, `validar` devuelve `{ ok: false, motivo }` sin lanzar:
 

@@ -69,11 +69,16 @@ test('sirve la página, los módulos y solo configuración pública; el origen n
   const html = await pagina.text();
   assert.match(html, /<script type="module" src="\/pagina\.mjs"><\/script>/);
   assert.doesNotMatch(html, /accounts\.google\.com|GOOGLE_CLIENT_ID|credential/);
-  for (const recurso of ['/pagina.mjs', '/dist/navegador.js']) {
+  const mapa = /<script type="importmap">\s*([^<]+)\s*<\/script>/.exec(html);
+  assert.ok(mapa, 'falta el mapa de importación del navegador');
+  assert.ok(mapa.index < html.indexOf('<script type="module"'));
+  const navegador = '/modulos/ingreso-navegador.js';
+  assert.deepEqual(JSON.parse(mapa[1]), { imports: { '@suti/ingreso/navegador': navegador } });
+  for (const recurso of ['/pagina.mjs', navegador]) {
     const respuesta = await pedir(recurso);
     assert.equal(respuesta.status, 200);
     assert.equal(respuesta.headers.get('Content-Type'), 'text/javascript; charset=utf-8');
-    assert.ok((await respuesta.text()).length > 0);
+    assert.match(await respuesta.text(), recurso === navegador ? /export function crearIngreso/ : /from ['"]@suti\/ingreso\/navegador['"]/);
   }
   assert.deepEqual(await (await pedir('/configuracion.json')).json(), { clienteGoogle, modo: 'redireccion' });
   const ajeno = await post(pedir, 'nonce', { modo: 'ventana' }, undefined, {
@@ -84,6 +89,56 @@ test('sirve la página, los módulos y solo configuración pública; el origen n
   assert.equal(ajeno.headers.get('Access-Control-Allow-Origin'), null);
   assert.deepEqual(ajeno.headers.getSetCookie(), []);
   assert.deepEqual(await ajeno.json(), { motivo: 'origen-no-permitido' });
+});
+
+test('S54: el ejemplo depura cada hora con su reloj solo mientras escucha', async (t) => {
+  const hora = 3_600_000;
+  let instante = reloj;
+  const relojEjemplo = () => instante;
+  const google = await crearGoogleFalso({ cliente: clienteGoogle, ahora: relojEjemplo });
+  const { crearServidorEjemplo } = await import('../ejemplo/servidor.mjs');
+  const intervalos = new Map();
+  const iniciar = globalThis.setInterval;
+  const limpiar = globalThis.clearInterval;
+  const programar = t.mock.method(globalThis, 'setInterval', (fn, plazo, ...args) => {
+    if (plazo !== hora) return iniciar(fn, plazo, ...args);
+    const alarma = { unref() { return alarma; } };
+    intervalos.set(alarma, fn);
+    return alarma;
+  });
+  t.mock.method(globalThis, 'clearInterval', (alarma) => {
+    if (!intervalos.delete(alarma)) limpiar(alarma);
+  });
+  const { servidor, escuchar } = await crearServidorEjemplo({
+    origen, clienteGoogle, proxy: true, ahora: relojEjemplo, fetchGoogle: google.fetch,
+  });
+  t.after(() => { if (servidor.listening) return new Promise((resolver) => servidor.close(resolver)); });
+  assert.equal(intervalos.size, 0);
+  const direccion = await escuchar(0);
+  assert.equal(intervalos.size, 1);
+  const pedir = (ruta, opciones) => fetch(`http://127.0.0.1:${direccion.port}${ruta}`, opciones);
+  const reto = await post(pedir, 'nonce', { modo: 'ventana' });
+  assert.equal(reto.status, 200);
+  const { nonce } = await reto.json();
+  const credential = await google.comprobante({ cuerpo: { nonce } });
+  const entrada = await post(pedir, 'ventana', { credential }, cookie(reto, `__Host-suti-nonce-${nonce}`));
+  assert.equal(entrada.status, 200);
+  const anterior = cookie(entrada, nombreRenovacion);
+  instante += 30 * 86_400_000;
+  [...intervalos.values()][0]();
+  // Volver atrás permite distinguir una familia eliminada de una que solo venció.
+  instante = reloj;
+  const renovada = await post(pedir, 'renovar', {}, anterior);
+  assert.equal(renovada.status, 401);
+  assert.equal(await renovada.text(), '{"motivo":"sesion-invalida"}');
+  assert.deepEqual(renovada.headers.getSetCookie(), []);
+  await new Promise((resolver) => servidor.close(resolver));
+  assert.equal(intervalos.size, 0);
+  await escuchar(0);
+  assert.equal(intervalos.size, 1);
+  assert.deepEqual(programar.mock.calls.filter(({ arguments: [, plazo] }) => plazo === hora).map(({ arguments: [, plazo] }) => plazo), [hora, hora]);
+  await new Promise((resolver) => servidor.close(resolver));
+  assert.equal(intervalos.size, 0);
 });
 
 test('la vuelta GIS comprueba CSRF y recupera la misma identidad que la ventana, sin credenciales en la URL', async (t) => {
