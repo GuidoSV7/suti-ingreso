@@ -347,3 +347,37 @@ test('el navegador embebido muestra el aviso sin cargar Google ni pedir un nonce
     });
   }
 });
+
+test('S53: sin import.meta.resolve, el ejemplo sirve los bytes del export público import', async (t) => {
+  const { cp, mkdir, mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const temporal = await mkdtemp(join(tmpdir(), 'suti-export-navegador-'));
+  t.after(() => rm(temporal, { recursive: true, force: true }));
+  const paquete = pathToFileURL(join(temporal, 'package.json'));
+  const origenPaquete = new URL('../package.json', import.meta.url);
+  const manifiesto = JSON.parse(await readFile(origenPaquete, 'utf8'));
+  const entrada = manifiesto.exports['./navegador'];
+  const bytes = Buffer.concat([Buffer.from('// entrada pública ☕\n'), await readFile(new URL(entrada.import, origenPaquete))]);
+  entrada.import = './entrada-navegador.mjs';
+  const ejemplo = new URL('./ejemplo/', paquete);
+  await mkdir(ejemplo);
+  const servidorEjemplo = new URL('servidor.mjs', ejemplo);
+  const fuente = await readFile(new URL('../ejemplo/servidor.mjs', import.meta.url), 'utf8');
+  await Promise.all([
+    ...['http.mjs', 'index.html', 'pagina.mjs'].map((archivo) => cp(new URL(`../ejemplo/${archivo}`, import.meta.url), new URL(archivo, ejemplo))),
+    cp(new URL('./dist/', origenPaquete), new URL('./dist/', paquete), { recursive: true }),
+    writeFile(paquete, JSON.stringify(manifiesto)),
+    writeFile(new URL(entrada.import, paquete), bytes),
+    writeFile(servidorEjemplo, `delete import.meta.resolve;\n${fuente}`),
+  ]);
+  const { crearServidorEjemplo } = await import(servidorEjemplo.href);
+  const { servidor, escuchar } = await crearServidorEjemplo({ origen, clienteGoogle, proxy: true, ahora });
+  t.after(() => new Promise((resolver) => servidor.close(resolver)));
+  const { port } = await escuchar(0);
+  const respuesta = await fetch(`http://127.0.0.1:${port}/modulos/ingreso-navegador.js`, { headers: { Connection: 'close' } });
+  assert.equal(respuesta.status, 200);
+  assert.equal(respuesta.headers.get('Content-Type'), 'text/javascript; charset=utf-8');
+  assert.deepEqual(Buffer.from(await respuesta.arrayBuffer()), bytes);
+});

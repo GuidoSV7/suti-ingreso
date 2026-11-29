@@ -24,6 +24,14 @@ function validarConfiguracion({ origen, clienteGoogle, modo }) {
   }
 }
 
+async function resolverNavegador() {
+  if (typeof import.meta.resolve === 'function') return await import.meta.resolve('@suti/ingreso/navegador');
+  // En Node 20.0–20.5 sin resolver ESM, el ejemplo vive dentro de este mismo paquete.
+  const manifiesto = new URL('../package.json', import.meta.url);
+  const { exports: exportaciones } = JSON.parse(await readFile(manifiesto, 'utf8'));
+  return new URL(exportaciones['./navegador'].import, manifiesto);
+}
+
 export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy = false, tls, fetchGoogle, ahora: reloj = Date.now }) {
   validarConfiguracion({ origen, clienteGoogle, modo });
   if (proxy ? tls !== undefined : !tls?.cert || !tls?.key) throw new ErrorConfiguracion(avisoTransporte);
@@ -32,7 +40,7 @@ export async function crearServidorEjemplo({ origen, clienteGoogle, modo, proxy 
   const archivos = [
     ['/', './index.html', html],
     ['/pagina.mjs', './pagina.mjs', js],
-    ['/modulos/ingreso-navegador.js', import.meta.resolve('@suti/ingreso/navegador'), js],
+    ['/modulos/ingreso-navegador.js', await resolverNavegador(), js],
   ];
   const recursos = new Map(await Promise.all(archivos.map(async ([ruta, archivo, tipo]) => [ruta, {
     cuerpo: await readFile(new URL(archivo, import.meta.url)), tipo,
