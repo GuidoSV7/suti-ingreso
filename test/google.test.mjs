@@ -159,6 +159,34 @@ test('calcula la vigencia de Cache-Control descontando Age', async () => {
   assert.equal(e.pedidos, 2);
 });
 
+for (const [caso, cacheControl] of [['sin Cache-Control', null], ['sin max-age', 'public']]) {
+  test(`S2: reutiliza las llaves durante 60 segundos ${caso}`, async () => {
+    const e = entorno();
+    e.responderCon(() => google.respuestaLlaves({ cacheControl }));
+    async function ingresar(nonce, pedidos) {
+      e.nonces.add(nonce);
+      const token = await google.comprobante({ cuerpo: { nonce } });
+      assert.deepEqual(await e.validar(token), correcto);
+      assert.equal(e.pedidos, pedidos);
+    }
+    await ingresar('primero', 1);
+    e.adelantar(59_999);
+    await ingresar('antes', 1);
+    e.adelantar(1);
+    await ingresar('limite', 2);
+    assert.deepEqual(e.consumos, ['primero', 'antes', 'limite']);
+  });
+}
+
+test('no-cache explícito sigue exigiendo revalidar', async () => {
+  const e = entorno();
+  e.responderCon(() => google.respuestaLlaves({ cacheControl: 'no-cache' }));
+  assert.deepEqual(await e.validar(await google.comprobante()), correcto);
+  e.nonces.add('otro');
+  assert.deepEqual(await e.validar(await google.comprobante({ cuerpo: { nonce: 'otro' } })), correcto);
+  assert.equal(e.pedidos, 2);
+});
+
 test('trata no-store como max-age=60 con Age y vence en el límite', async () => {
   const e = entorno();
   e.responderCon(() => google.respuestaLlaves({ cacheControl: 'public, max-age=600, no-store', edad: 10 }));
