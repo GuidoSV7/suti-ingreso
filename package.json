@@ -7,7 +7,7 @@
   "engines": { "node": ">=20" },
   "repository": { "type": "git", "url": "git+https://github.com/GuidoSV7/suti-ingreso.git" },
   "publishConfig": { "registry": "https://registro-187-127-19-244.sslip.io" },
-  "files": ["dist"],
+  "files": ["dist", "CHANGELOG.md"],
   "exports": {
     ".": { "types": "./dist/servidor.d.ts", "import": "./dist/servidor.js" },
     "./servidor": { "types": "./dist/servidor.d.ts", "import": "./dist/servidor.js" },
