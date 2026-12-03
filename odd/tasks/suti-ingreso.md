@@ -256,6 +256,20 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 ## Log
 
+### L13 — 3-dic: cierre del pedido #1 y publicación de 0.1.0
+
+El pedido #1 quedó unido (merge `f9f3fe2`) y la 0.1.0 quedó **publicada** en el registro propio. Secuencia cerrada, con los issues #5–#13 como seguimiento:
+
+1. Rescate de los 3 arreglos de `fix/g5-paquete` desde el bundle del VPS, por PR #2 (unido). Suite 218/218 Node 24 y workerd PASS.
+2. Workflow `publicar.yml` corregido por PR #3 (unido): `scope: '@suti'` en setup-node, consulta de versión que sigue solo con 404, comprobación de etiqueta y `fetch-depth: 0`.
+3. Bitácora del registro corregida por PR #4 (unido): la pendiente de S8/S15 era falsa (config por defecto de la imagen, no `VD_CONFIG`); lo real es S11/S14 y quedó escrito con `publish: suti-publicar` sin el doble `$`. El cambio del compose del registro va en GuidoSV7/suti#3.
+4. Corrección del dueño en PR #14 (unido): npm 11 avisaba `always-auth` por stderr y la prueba del paquete exigía stderr vacío; se quitó always-auth del `.npmrc` de setup-node, se movió la etiqueta y se publicó.
+5. Publicación: run `47201659194` verde con la etiqueta `v0.1.0` sobre la punta `27305c6`. `npm view @suti/ingreso@0.1.0` en el registro responde `0.1.0` (HTTP 200). Issue #12 cerrado por el dueño.
+
+Lo que no se probó y queda anotado: Google real (O2), modo redirección en iPhone (O5/D3) y el despliegue del ejemplo (G2.2). La etiqueta suelta `siguiente` la creó el agente el 3-dic por pedido del dueño, para marcar la punta de integración en los issues b–h; se propone moverla a la punta del pedido siguiente o retirarla cuando ya no sirva, con palabra del dueño.
+
+Pendiente conexo: `suti-cuentas` pasa a instalar el paquete publicado (GuidoSV7/suti#6), la protección de `main` la decide el dueño (#11) y los despliegues del registro (c/e) siguen con su sí línea por línea.
+
 ### L12 — 3-dic: corrección del dueño sobre el registro y sus instrucciones
 
 > Ver evento del 3-dic en el chat. Correcciones, en este orden, cada una por rama y PR: (1) rescate de los 3 arreglos de `fix/g5-paquete` desde el bundle del VPS; (2) tres correcciones al workflow `publicar.yml` (scope `@suti`, consulta de versión solo-404, etiqueta comprobada); (3) lo del registro que se anotó como pendiente es **falso** — se leyó la config por defecto de la imagen, no la de `VD_CONFIG`, que no tiene proxy y ya cumple S7, S8 y S15; lo que falta es S11/S14: solo `suti-publicar` puede publicar; (4) rehacer las instrucciones del token a nombre de `suti-publicar`; (5) proponer protección de rama `main`. Nada a `main` directo; no crear etiquetas ni publicar ni borrar ramas sin palabra del dueño.
