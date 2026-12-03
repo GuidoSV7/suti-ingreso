@@ -256,6 +256,17 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 ## Log
 
+### L12 — 3-dic: corrección del dueño sobre el registro y sus instrucciones
+
+> Ver evento del 3-dic en el chat. Correcciones, en este orden, cada una por rama y PR: (1) rescate de los 3 arreglos de `fix/g5-paquete` desde el bundle del VPS; (2) tres correcciones al workflow `publicar.yml` (scope `@suti`, consulta de versión solo-404, etiqueta comprobada); (3) lo del registro que se anotó como pendiente es **falso** — se leyó la config por defecto de la imagen, no la de `VD_CONFIG`, que no tiene proxy y ya cumple S7, S8 y S15; lo que falta es S11/S14: solo `suti-publicar` puede publicar; (4) rehacer las instrucciones del token a nombre de `suti-publicar`; (5) proponer protección de rama `main`. Nada a `main` directo; no crear etiquetas ni publicar ni borrar ramas sin palabra del dueño.
+
+Desplegado en el registro real (`VD_CONFIG`): sin uplinks, `unpublish: nadie` (S7/S8/S15 cumplidos). Los dos despliegues acordados para S11/S14, **sin aplicar sin el sí del dueño**:
+
+- **Despliegue 1:** `max_users: 2` para crear el usuario `suti-publicar`.
+- **Despliegue 2:** `max_users: -1` y `publish: suti-publicar` en `@suti/ingreso` y `@suti/*`.
+
+El token de publicación va a nombre de `suti-publicar` (no `guidosv`, que administra). El secreto de GitHub se carga con `gh secret set CLAVE_PUBLICAR --repo GuidoSV7/suti-ingreso` interactivo, sin `--body`.
+
 ### L11 — 30-nov: estado y plan de la puerta de entrega
 
 Revisión de estado: todos los cortes del spec están integrados y aprobados en `feat/ingreso-google` (`fec462b`). T11 cerrada vía T16 (servidor) y T17 (navegador); T12, T18 y T19 aprobadas e integradas; S58 corregido (`8afd907`). El único paso pendiente del spec es la puerta de entrega (G9) y, después, el pedido único a `main`.
