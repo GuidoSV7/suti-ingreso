@@ -10,7 +10,7 @@ No modifican las decisiones sobre la 0.1.0. Los puntos operativos y las pruebas 
 | Sesión `R4-003`, navegador `R3-002` | `src/sqlite.ts` | Una espera síncrona bajo contención puede bloquear el bucle de eventos. | Después de la 0.1.0. |
 | Google `R1-001`, `R1-002` | `src/google.ts` | Medir la presión sobre el cupo de descargas al arrancar. | Después de la 0.1.0. |
 | Google `R4-002` | `src/nonce.ts` | Un almacén remoto podría consumir el desafío después del plazo. | Al incorporar el primer almacén remoto. |
-| Rutas `R4-002` | `docs/rutas.md` | Documentar el límite de admisión del anfitrión, separado del de la librería. | Antes de la 0.1.0, en documentación. |
+| Rutas `R4-002` | `docs/rutas.md` | Documentar el límite de admisión del anfitrión, separado del de la librería. | Hecho: «Límite de respuestas inválidas por conexión» en `docs/rutas.md` ya separa la responsabilidad del anfitrión (comprobado 2026-12-03). |
 | `S43` | `test/sqlite.test.mjs` | Agregar una prueba de contención real del cierre entre dos conexiones. | Antes de la 0.1.0 si entra en un corte chico. |
 | `review-c59995430c8a2c75` `R2-003` | `src/navegador.ts` | Hacer observable el fallo al remontar el botón sin confundirlo con una cancelación esperada. | Al tocar el remontaje; no agregar una API de avisos no pedida en T17. |
 | `review-ff54c16e6910c428` `R3-002` | `test/generar-llaves.test.mjs` | Verificar el lanzamiento de npm y los permisos en Windows, o explicitar una suite solo POSIX. | Al ampliar la matriz a Windows. |
