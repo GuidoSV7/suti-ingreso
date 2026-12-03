@@ -263,7 +263,7 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 Desplegado en el registro real (`VD_CONFIG`): sin uplinks, `unpublish: nadie` (S7/S8/S15 cumplidos). Los dos despliegues acordados para S11/S14, **sin aplicar sin el sí del dueño**:
 
 - **Despliegue 1:** `max_users: 2` para crear el usuario `suti-publicar`.
-- **Despliegue 2:** `max_users: -1` y `publish: $$suti-publicar` en `@suti/ingreso` y `@suti/*`.
+- **Despliegue 2:** `max_users: -1` y `publish: suti-publicar` en `@suti/ingreso` y `@suti/*`.
 
 El token de publicación va a nombre de `suti-publicar` (no `guidosv`, que administra). El secreto de GitHub se carga con `gh secret set CLAVE_PUBLICAR --repo GuidoSV7/suti-ingreso` interactivo, sin `--body`.
 
