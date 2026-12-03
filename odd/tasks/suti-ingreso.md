@@ -266,9 +266,9 @@ El pedido #1 quedó unido (merge `f9f3fe2`) y la 0.1.0 quedó **publicada** en e
 4. Corrección del dueño en PR #14 (unido): npm 11 avisaba `always-auth` por stderr y la prueba del paquete exigía stderr vacío; se quitó always-auth del `.npmrc` de setup-node, se movió la etiqueta y se publicó.
 5. Publicación: run `47201659194` verde con la etiqueta `v0.1.0` sobre la punta `27305c6`. `npm view @suti/ingreso@0.1.0` en el registro responde `0.1.0` (HTTP 200). Issue #12 cerrado por el dueño.
 
-Lo que no se probó y queda anotado: Google real (O2), modo redirección en iPhone (O5/D3) y el despliegue del ejemplo (G2.2). La etiqueta suelta `siguiente` la creó el agente el 3-dic por pedido del dueño, para marcar la punta de integración en los issues b–h; se propone movrla a la punta del pedido siguiente o retirarla cuando ya no sirva, con palabra del dueño.
+Lo que no se probó y queda anotado: Google real (O2), modo redirección en iPhone (O5/D3) y el despliegue del ejemplo (G2.2). La etiqueta suelta `siguiente` la creó el agente el 3-dic por pedido del dueño, para marcar la punta de integración en los issues b–h; se propone moverla a la punta del pedido siguiente o retirarla cuando ya no sirva, con palabra del dueño.
 
-Pendiente conexo: el issue #10/#13 continúa con `suti-cuentas` instalando el paquete publicado, la protección de `main` la decide el dueño (#11) y los despliegues del registro (c/e) siguen con su sí línea por línea.
+Pendiente conexo: `suti-cuentas` pasa a instalar el paquete publicado (GuidoSV7/suti#6), la protección de `main` la decide el dueño (#11) y los despliegues del registro (c/e) siguen con su sí línea por línea.
 
 ### L12 — 3-dic: corrección del dueño sobre el registro y sus instrucciones
 
