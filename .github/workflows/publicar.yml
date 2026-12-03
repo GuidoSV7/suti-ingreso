@@ -22,6 +22,11 @@ jobs:
           registry-url: https://registro-187-127-19-244.sslip.io
           scope: '@suti'
 
+      # setup-node escribe always-auth en su .npmrc; npm 11 lo avisa por stderr y la
+      # prueba del paquete exige stderr vacío. La línea no hace falta para el registro.
+      - name: Quitar always-auth del .npmrc de setup-node
+        run: sed -i '/^always-auth/d' "$NPM_CONFIG_USERCONFIG"
+
       - name: Instalar dependencias
         run: npm ci
 
