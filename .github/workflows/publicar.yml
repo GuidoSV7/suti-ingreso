@@ -1,0 +1,46 @@
+name: publicar
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registro-187-127-19-244.sslip.io
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Pruebas completas en Node 24
+        run: npm test
+
+      - name: Pruebas de Workers
+        run: npm run test:worker
+
+      - name: Comprobar el contenido del paquete (S58)
+        run: npm pack --dry-run
+
+      - name: Preguntar al registro si la versión ya existe
+        run: |
+          NOMBRE=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "$NOMBRE@$VERSION" version --registry https://registro-187-127-19-244.sslip.io >/dev/null 2>&1; then
+            echo "::error::La versión $VERSION ya está publicada. Una versión publicada no se pisa ni se borra: publicá una versión nueva."
+            exit 1
+          fi
+
+      - name: Publicar en el registro propio
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.CLAVE_PUBLICAR }}
