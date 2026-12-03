@@ -275,7 +275,7 @@ Resultados de la puerta, sobre la punta `430fc45` (incluye dos añadidos de esta
 4. `npm run test:worker` (workerd 1.20261201.1): PASS.
 5. Imagen del ejemplo (`ejemplo/Dockerfile`, contexto raíz): verde.
 6. `npm pack --dry-run --json`: 26 archivos, solo `dist/`, `README.md`, `LICENSE`, `CHANGELOG.md` y `package.json` (S58).
-7. Verificación independiente (G6) en un clon normal `/tmp/suti-g9-verif-final/` (commit `430fc45`, `npm ci` desde el lockfile): Node 24 216/216, Node 20 216/216 (omisiones SQLite esperadas), workerd PASS. Evidencia: `/tmp/suti-g9-verif-final/g6-*.log`.
+7. Verificación independiente (G6) en un clon normal `/tmp/suti-g9-verif-final/` (commit `430fc45`, `npm ci` desde el lockfile): Node 24 216/216, Node 20 216/216 (omisiones SQLite esperadas), workerd PASS. Evidencia: `/tmp/suti-g9-evidencia-g9/` (`g6-node24.log`, `g6-node20.log`, `g6-worker.log`; clones borrados después de la corrida).
 8. Revisión automática: no disponible en esta instalación (RDD desactivado; `gentle_review status` devuelve `rdd_disabled`). Se registra sin acuse en el pedido, con las pruebas de esta bitácora como evidencia (G5, aceptación por evidencia).
 
 Detectado y corregido en la sesión (2 añadidos, en la punta como `31398d9` y `430fc45`):
