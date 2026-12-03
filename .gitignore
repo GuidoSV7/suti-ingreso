@@ -1,2 +1,10 @@
 .codegraph/
 .atl/
+
+.worktrees/
+dist/
+node_modules
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

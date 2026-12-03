@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ejemplo de ingreso con Google</title>
+  <script type="importmap">
+    { "imports": { "@suti/ingreso/navegador": "/modulos/ingreso-navegador.js" } }
+  </script>
+  <script type="module" src="/pagina.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Ingreso con Google</h1>
+    <p id="estado" role="status">Iniciando…</p>
+    <button id="mostrar-google" type="button" hidden>Mostrar botón de Google</button>
+    <div id="boton-google" aria-live="polite"></div>
+    <button id="consultar" type="button" disabled>Consultar sesión</button>
+    <button id="cerrar" type="button" disabled>Cerrar sesión</button>
+    <p id="resultado" role="status"></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,50 @@
+{
+  "name": "@suti/ingreso",
+  "version": "0.1.0",
+  "description": "Ingreso con Google y sesión propia para Node y Cloudflare Workers",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GuidoSV7/suti-ingreso.git"
+  },
+  "publishConfig": {
+    "registry": "https://registro-187-127-19-244.sslip.io"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/servidor.d.ts",
+      "import": "./dist/servidor.js"
+    },
+    "./servidor": {
+      "types": "./dist/servidor.d.ts",
+      "import": "./dist/servidor.js"
+    },
+    "./navegador": {
+      "types": "./dist/navegador.d.ts",
+      "import": "./dist/navegador.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:worker": "npm run build && workerd test test/worker/config.capnp",
+    "ejemplo": "npm run build && node ejemplo/servidor.mjs",
+    "generar-llaves": "node scripts/generar-llaves.mjs",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "workerd": "1.20261201.1"
+  },
+  "allowScripts": {
+    "workerd@1.20261201.1": true
+  }
+}
