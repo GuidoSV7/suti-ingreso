@@ -10,7 +10,10 @@ test('S58: el paquete incluye el changelog y excluye los archivos de trabajo', (
   );
   assert.ifError(error);
   assert.equal(status, 0, stderr);
-  assert.equal(stderr, '');
+  // npm 10 (Node 20) escribe en stderr el aviso del ciclo de vida `prepare`
+  // aunque npm pack corra con --ignore-scripts. Se tolera ese aviso: lo que no
+  // puede haber es un error o una advertencia de npm.
+  assert.ok(!/npm (error|warn)/.test(stderr), stderr);
   const [paquete] = JSON.parse(stdout);
   assert.equal(paquete.name, '@suti/ingreso');
   const rutas = paquete.files.map(({ path }) => path);
