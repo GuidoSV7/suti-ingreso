@@ -32,7 +32,7 @@ async function guardarLlaves(archivo, contenido) {
 const [archivo, ...sobrantes] = process.argv.slice(2);
 
 if (!archivo || sobrantes.length) {
-  console.error('Uso: npm run generar-llaves -- <archivo>');
+  console.error('Uso: npm run --silent generar-llaves -- <archivo>');
   process.exitCode = 1;
 } else {
   try {

@@ -108,7 +108,7 @@ function vigencia(cabeceras: Headers, recibido: number) {
     }
   }
   const edad = segundos(cabeceras.get('Age')) ?? 0;
-  const maximo = noStore ? 60 : revalidar ? 0 : maxAge ?? 0;
+  const maximo = noStore ? 60 : revalidar ? 0 : maxAge ?? 60;
   return { vence: recibido + (maximo - edad) * 1000 };
 }
 

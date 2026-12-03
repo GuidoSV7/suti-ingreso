@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 
 const ejecutarNpm = promisify(execFile);
-const uso = 'Uso: npm run generar-llaves -- <archivo>\n';
+const uso = 'Uso: npm run --silent generar-llaves -- <archivo>\n';
 const yaExiste = 'El archivo de llaves ya existe; no se modificó.\n';
 const noSePudoCrear = 'No se pudo crear el archivo de llaves.\n';
 

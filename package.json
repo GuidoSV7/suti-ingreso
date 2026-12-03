@@ -15,8 +15,29 @@
     "registry": "https://registro-187-127-19-244.sslip.io"
   },
   "files": [
-    "dist",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "dist/almacen.js",
+    "dist/almacen.d.ts",
+    "dist/cripto-sesion.js",
+    "dist/cripto-sesion.d.ts",
+    "dist/google.js",
+    "dist/google.d.ts",
+    "dist/limites.js",
+    "dist/limites.d.ts",
+    "dist/navegador.js",
+    "dist/navegador.d.ts",
+    "dist/nonce.js",
+    "dist/nonce.d.ts",
+    "dist/pase.js",
+    "dist/pase.d.ts",
+    "dist/rutas.js",
+    "dist/rutas.d.ts",
+    "dist/servidor.js",
+    "dist/servidor.d.ts",
+    "dist/sesion.js",
+    "dist/sesion.d.ts",
+    "dist/sqlite.js",
+    "dist/sqlite.d.ts"
   ],
   "exports": {
     ".": {
