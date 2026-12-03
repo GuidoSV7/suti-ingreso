@@ -207,7 +207,7 @@ No bloquean la 0.1.0. Van a `odd/tasks/suti-ingreso-pendientes.md` y se hacen de
 - **O1.** Hecho: el repo existe.
 - **O2.** Crear el cliente de Google (tipo «Web application») con el origen y la dirección de vuelta del ejemplo. Ver A8.
 - **O3.** Antes de un evento real, publicar la app de Google como «In production». En modo de prueba Google admite hasta 100 personas.
-- **O4.** Publicar: crear el usuario publicador en el registro y correr el comando que deja el pedido.
+- **O4.** Publicar: como el dueño autorizó publicar en chat (unir y publicar el 3-dic-2026), la ruta queda con publicación automática (S16 del registro): el secreto `CLAVE_PUBLICAR` tiene que tener el token publicador una vez creado, y con la etiqueta `v0.1.0` empujada el workflow `.github/workflows/publicar.yml` construye, corre las pruebas y publica en el registro propio. En manual, `npm publish --registry https://registro-187-127-19-244.sslip.io` desde un checkout limpio.
 - **O5.** Probar en un iPhone antes de abrirlo a gente con iPhone (D3).
 
 ## Cómo se comprueba
