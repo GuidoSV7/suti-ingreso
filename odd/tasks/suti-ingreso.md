@@ -267,6 +267,24 @@ Plan para G9, en tres carriles de worktree (G10):
 
 El commit de esta entrada de bitácora es la punta de entrega sobre la que corren los tres carriles. Con la puerta cumplida se sube la rama, se abre el pedido a `main` (sin unir ni publicar), se propone la etiqueta `v0.1.0` y la descripción lleva el comando de publicación.
 
+Resultados de la puerta, sobre la punta `430fc45` (incluye dos añadidos de esta sesión, ver abajo):
+
+1. Suite completa Node 24.22.1: 216/216 (214 pasan, 2 omitidas por `node:sqlite`, A1).
+2. Suite completa Node 20.20.2: 216/216 (206 pasan, 10 omitidas por `node:sqlite`, A1).
+3. Comprobación de tipos y construcción (`tsc -p tsconfig.json`): verde.
+4. `npm run test:worker` (workerd 1.20261201.1): PASS.
+5. Imagen del ejemplo (`ejemplo/Dockerfile`, contexto raíz): verde.
+6. `npm pack --dry-run --json`: 26 archivos, solo `dist/`, `README.md`, `LICENSE`, `CHANGELOG.md` y `package.json` (S58).
+7. Verificación independiente (G6) en un clon normal `/tmp/suti-g9-verif-final/` (commit `430fc45`, `npm ci` desde el lockfile): Node 24 216/216, Node 20 216/216 (omisiones SQLite esperadas), workerd PASS. Evidencia: `/tmp/suti-g9-verif-final/g6-*.log`.
+8. Revisión automática: no disponible en esta instalación (RDD desactivado; `gentle_review status` devuelve `rdd_disabled`). Se registra sin acuse en el pedido, con las pruebas de esta bitácora como evidencia (G5, aceptación por evidencia).
+
+Detectado y corregido en la sesión (2 añadidos, en la punta como `31398d9` y `430fc45`):
+
+- `test(S58)`: la prueba exigía `stderr` vacío, pero npm 10 (Node 20) escribe el aviso de `prepare` en stderr aunque `npm pack` corra con `--ignore-scripts`. El tarball era idéntico en ambos npm (comparado byte a byte). Se tolera el aviso y se rechazan `npm error|npm warn`. RED reproducido solo en Node 20; GREEN en Node 24 y 20 (216/216 cada uno).
+- `paquete(trabajo)`: el guion `test:worker` pedía `workerd`, que no estaba declarado y faltaba en un checkout limpio. Fijado `workerd@1.20261201.1` (Apache-2.0, permisiva, G3) como dependencia de desarrollo, sin impacto en el paquete publicado.
+
+Además se marca como conseguido el pendiente «documentar el límite de admisión del anfitrión» (ya está en `docs/rutas.md`, líneas 67 y 83, comprobado en la punta).
+
 ### L1
 
 Leé odd/tasks/suti-ingreso.md. Es la librería de ingreso de Suti: entrar con Google y sesión propia. Hacé la tarea completa.
