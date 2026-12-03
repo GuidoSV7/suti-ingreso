@@ -256,6 +256,17 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 ## Log
 
+### L11 — 30-nov: estado y plan de la puerta de entrega
+
+Revisión de estado: todos los cortes del spec están integrados y aprobados en `feat/ingreso-google` (`fec462b`). T11 cerrada vía T16 (servidor) y T17 (navegador); T12, T18 y T19 aprobadas e integradas; S58 corregido (`8afd907`). El único paso pendiente del spec es la puerta de entrega (G9) y, después, el pedido único a `main`.
+
+Plan para G9, en tres carriles de worktree (G10):
+- **Carril A:** suite completa en Node 24 y Node 20 (con omisiones SQLite esperadas, A1) y `npm run test:worker`, bajo `heavy`.
+- **Carril B:** verificación independiente en clones normales con dependencias copiadas (G6).
+- **Carril C:** construcción de la imagen del ejemplo y `npm pack --dry-run` limpio (S58, T14).
+
+El commit de esta entrada de bitácora es la punta de entrega sobre la que corren los tres carriles. Con la puerta cumplida se sube la rama, se abre el pedido a `main` (sin unir ni publicar), se propone la etiqueta `v0.1.0` y la descripción lleva el comando de publicación.
+
 ### L1
 
 Leé odd/tasks/suti-ingreso.md. Es la librería de ingreso de Suti: entrar con Google y sesión propia. Hacé la tarea completa.
