@@ -1625,3 +1625,25 @@ test('T32: si el remontaje falla, el contenedor avisa y el botón reintenta solo
   comprobarPedido(e.pedidos.at(-1), 'https://app.example/ingreso/nonce', { modo: 'ventana' });
   assert.deepEqual([e.pedidos.length, e.botones.length, contenedor.textContent], [6, 2, '']);
 });
+
+test('el remontaje con éxito deja el botón montado en el contenedor', async (t) => {
+  const e = entorno(t);
+  const a = e.cliente();
+  const contenedor = nodo();
+  // GIS dibuja el botón dentro del contenedor: escribir textContent después lo borra.
+  let dibujado = false;
+  let texto = '';
+  Object.defineProperty(contenedor, 'textContent', {
+    configurable: true, get: () => texto, set: (valor) => { texto = valor; dibujado = false; },
+  });
+  e.botones.push = (...nuevos) => { dibujado = true; return Array.prototype.push.apply(e.botones, nuevos); };
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('Respuesta cortada'); },
+    respuesta({ motivo: 'ingreso-no-confirmado' }, 409), respuesta({ nonce: 'dos' }));
+  const montaje = a.mostrarBoton(contenedor);
+  e.cargarGoogle();
+  await montaje;
+  assert.equal(dibujado, true);
+  await e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  assert.deepEqual([e.botones.length, texto, dibujado], [2, '', true]);
+});

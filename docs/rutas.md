@@ -24,7 +24,7 @@ Las rutas de la tabla usan el prefijo, salvo la raíz de JWKS. Todos los POST ti
 | --- | --- | --- |
 | `POST /nonce` | JSON `{"modo":"ventana"}` o `{"modo":"redireccion"}` | `200 {nonce}` y cookie del desafío |
 | `POST /ventana` | JSON `{"credential":"…"}` | `200 {pase, vence}`, cookies de renovación e intento y borrado de la cookie del desafío |
-| `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion` con cookies al completar el ingreso; si vence el plazo de 30 segundos, `303` a `paginaRedireccion?suti=reintentar`, sin cookies |
+| `POST /redireccion` | Formulario de Google con `credential` y `g_csrf_token` | `303` a `paginaRedireccion` con cookies al completar el ingreso; si vence el plazo de 30 segundos o falla el desafío, `303` a `paginaRedireccion?suti=reintentar`, sin cookies |
 | `POST /renovar` | JSON `{}` y cookie de renovación; para recuperar un ingreso en ventana, `{"intento":"<nonce>"}` y las cookies de renovación e intento | `200 {pase, vence}`; solo `{}` gira y emite la cookie de renovación |
 | `POST /cerrar` | JSON `{"pase":"…"}`; solo con `{}` usa la cookie de renovación recibida | `200 {"estado":"cerrado","familia":"…"}`; no emite cookies |
 | `GET /quien-soy` | `Authorization: Bearer <pase>` | `200 {usuario, vence, via, extra}`; las sesiones estándar devuelven `extra: {}` si el JWT no trae ese campo |
