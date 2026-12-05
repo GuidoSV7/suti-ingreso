@@ -11,8 +11,19 @@ const invalida = () => respuesta({ motivo: 'sesion-invalida' }, 401);
 const familiaA = Buffer.alloc(16, 1).toString('base64url');
 const familiaB = Buffer.alloc(16, 2).toString('base64url');
 // La firma se verifica en el servidor; este fixture solo reproduce la forma del pase.
-const paseDe = (jti, familia = familiaA) => ['eyJhbGciOiJFZERTQSJ9',
-  Buffer.from(JSON.stringify({ jti, familia })).toString('base64url'), 'firma'].join('.');
+const paseDe = (jti, familia = familiaA, usuario) => ['eyJhbGciOiJFZERTQSJ9',
+  Buffer.from(JSON.stringify({ jti, familia, ...(usuario !== undefined && { sub: usuario }) })).toString('base64url'),
+  'firma'].join('.');
+// Pase fiel a la forma congelada (S51): el cuerpo lleva sub, la familia, iat y
+// exp, con exp = iat + la vigencia de 15 minutos que declara el servidor.
+const vigenciaPase = 900;
+const paseFiel = (jti, emitido, { sub = 'cuenta', familia = familiaA } = {}) => {
+  const cuerpo = { jti, sub, familia, iat: emitido, exp: emitido + vigenciaPase };
+  return {
+    pase: ['eyJhbGciOiJFZERTQSJ9', Buffer.from(JSON.stringify(cuerpo)).toString('base64url'), 'firma'].join('.'),
+    vence: cuerpo.exp,
+  };
+};
 const cerrado = (familia = familiaA) => respuesta({ estado: 'cerrado', familia });
 const errorCierre = { message: 'No se pudo cerrar la sesión.' };
 function diferida() {
@@ -837,6 +848,39 @@ test('el ingreso vence a los treinta segundos y sin cookie pide un desafío nuev
   cuerpo.resolve(await pase(paseDe('atrasado')).json());
   await vaciar();
   assert.deepEqual([a.obtenerPase(), entradas, e.pedidos.length], [null, [], 4]);
+});
+
+test('T28: un reloj del cliente adelantado más de la vigencia del pase no impide ingresar', async (t) => {
+  // El reloj local está adelantado 16 minutos respecto del servidor: la
+  // emisión (iat) y el vencimiento de un pase recién respondido quedan en el
+  // pasado del reloj local. Compararlos con Date.now() a secas hace que la
+  // respuesta de /ventana se lea como pase vencido, el ingreso queda como
+  // «reintentar» y el sondeo de recuperación tampoco confirme nunca.
+  const adelanto = 16 * 60_000;
+  const primer = paseFiel('reloj-uno', (inicio - adelanto) / 1000);
+  const giro = paseFiel('reloj-dos', (inicio + 840_000 - adelanto) / 1000);
+  const e = entorno(t, { porDefecto: ({ url, cuerpo }) => !cuerpo.intento && url.endsWith('/renovar')
+    ? respuesta(giro) : respuesta({}, 503, { 'Retry-After': '3' }) });
+  const a = e.cliente();
+  const entradas = [];
+  a.alEntrar((p) => entradas.push(p));
+  e.poner(respuesta({ nonce: 'desafío' }), respuesta(primer));
+  const montaje = a.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  void e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  assert.equal(a.obtenerPase(), primer.pase, 'un pase recién respondido se leyó vencido por el reloj local adelantado');
+  assert.deepEqual(entradas, [primer.pase]);
+  // La vida restante se cuenta desde el vencimiento reanclado: renovar a
+  // media vida (15 minutos menos 60 segundos) sin pedidos antes.
+  await e.avanzar(839_999);
+  assert.equal(e.pedidos.length, 2);
+  await e.avanzar(1);
+  comprobarPedido(e.pedidos[2], 'https://app.example/ingreso/renovar', {});
+  assert.equal(a.obtenerPase(), giro.pase);
+  assert.deepEqual(entradas, [primer.pase]);
+  a.disponer();
 });
 
 for (const fase of ['fetch', 'cuerpo']) {
