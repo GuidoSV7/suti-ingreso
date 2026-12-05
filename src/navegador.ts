@@ -24,7 +24,7 @@ type GIS = {
   renderButton(contenedor: HTMLElement, opciones: { type: 'standard' }): void;
 };
 
-type Pase = { pase: string; vence: number };
+type Pase = { pase: string; vence: number; desfasaje?: number };
 type Respuesta<T> = { tipo: 'ok'; valor: T } | { tipo: 'invalida' | 'rechazada' | 'gracia' }
   | { tipo: 'reintentar'; desde: number; limitado?: boolean };
 type Aviso = { momento: number } & (
@@ -83,10 +83,43 @@ function campos(dato: unknown): Record<string, unknown> {
   return dato && typeof dato === 'object' ? dato as Record<string, unknown> : {};
 }
 
+// El cuerpo del pase no se verifica aquí (el servidor comprueba la firma); se
+// lee para distinguir familia, usuario y emisión declarada.
+function datosDe(pase: string): Record<string, unknown> {
+  const partes = pase.split('.');
+  if (partes.length !== 3 || !/^[\w-]+$/.test(partes[1])) return {};
+  try {
+    const bytes = Uint8Array.from(atob(partes[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    return campos(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch { return {}; }
+}
+
+// Vencimiento del pase en el reloj local: el vencimiento declarado más el
+// desfasaje del reloj cliente adelantado que se ancló al leerlo.
+const venceLocal = (valor: Pase): number => valor.vence * 1000 + (valor.desfasaje ?? 0);
+
 function leerPase(dato: unknown): Pase | undefined {
-  const { pase, vence } = campos(dato);
-  if (typeof pase === 'string' && pase && typeof vence === 'number'
-    && Number.isSafeInteger(vence * 1000) && vence * 1000 > Date.now()) return { pase, vence };
+  const { pase, vence, desfasaje } = campos(dato);
+  if (typeof pase === 'string' && pase && typeof vence === 'number' && Number.isSafeInteger(vence * 1000)) {
+    // Un pase recién respondido nació en el reloj del servidor (iat): medir al
+    // recibirlo cuánto está adelantado el reloj local permite comparar el
+    // vencimiento con un reloj adelantado más de la vigencia del pase sin
+    // descartarlo. Un desfasaje ya anclado (pase compartido por otra pestaña)
+    // se conserva, para no extender la vida al adoptarlo más tarde.
+    const margen = typeof desfasaje === 'number' && Number.isSafeInteger(desfasaje) && desfasaje >= 0
+      ? desfasaje : desfasajeDeReloj(pase);
+    if (vence * 1000 + (margen ?? 0) > Date.now()) {
+      return { pase, vence, ...(margen !== undefined && { desfasaje: margen }) };
+    }
+  }
+}
+
+// El reloj del servidor estaba como mínimo en iat cuando llegó la respuesta:
+// el excedente del reloj local sobre esa emisión es una cota del adelanto.
+function desfasajeDeReloj(pase: string): number | undefined {
+  const { iat } = datosDe(pase);
+  if (typeof iat !== 'number' || !Number.isSafeInteger(iat)) return;
+  return Math.max(0, Date.now() - iat * 1000);
 }
 
 function esFamilia(valor: unknown): valor is string {
@@ -95,13 +128,14 @@ function esFamilia(valor: unknown): valor is string {
 
 // La familia solo distingue sesiones en el cliente; el servidor verifica el pase.
 function familiaDe(pase: string | undefined): string | undefined {
-  const partes = pase?.split('.');
-  if (partes?.length !== 3 || !/^[\w-]+$/.test(partes[1])) return;
-  try {
-    const bytes = Uint8Array.from(atob(partes[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-    const { familia } = campos(JSON.parse(new TextDecoder().decode(bytes)));
-    if (esFamilia(familia)) return familia;
-  } catch { /* No usar una familia que no se pudo leer. */ }
+  const { familia } = datosDe(pase ?? '');
+  return esFamilia(familia) ? familia : undefined;
+}
+
+// El usuario del pase (S4: nunca el correo) para distinguir cuentas adoptadas.
+function usuarioDe(pase: string | undefined): string | undefined {
+  const { sub } = datosDe(pase ?? '');
+  return typeof sub === 'string' && sub ? sub : undefined;
 }
 
 function fechaReintento(cabecera: string | null): number {
@@ -121,7 +155,7 @@ const momento = () => performance.timeOrigin + performance.now();
 
 function avisoPase(tipo: 'renovado' | 'ingreso', valor: Pase, enviadoEn?: number): Aviso {
   const ahora = Date.now();
-  const queda = valor.vence * 1000 - ahora;
+  const queda = venceLocal(valor) - ahora;
   return { tipo, valor, momento: momento(), renovarEn: ahora + Math.max(500, queda - Math.min(60_000, queda / 2)),
     ...(enviadoEn !== undefined && { enviadoEn }) };
 }
@@ -151,7 +185,7 @@ function reutilizable(aviso: Aviso, arranque: boolean): boolean {
   if (aviso.tipo === 'esperar' || aviso.tipo === 'limite-renovar') return ahora < aviso.desde;
   if (momento() - aviso.momento > (arranque ? frescuraArranque : vigenciaAvisoPase)) return false;
   return (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso')
-    && ahora < aviso.renovarEn && ahora < aviso.valor.vence * 1000;
+    && ahora < aviso.renovarEn && venceLocal(aviso.valor) > ahora;
 }
 
 function programar(hora: number, tarea: () => void): () => void {
@@ -230,7 +264,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   let boton: { contenedor: HTMLElement; control: AbortController } | undefined;
 
   function obtenerPase(): string | null {
-    return actual && actual.vence * 1000 > Date.now() ? actual.pase : null;
+    return actual && venceLocal(actual) > Date.now() ? actual.pase : null;
   }
 
   function quitarBoton(): void {
@@ -337,13 +371,25 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     if (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso') {
       const primera = !actual;
       const cambiaFamilia = familia !== familiaActual;
+      // Un ingreso de otra familia puede ser otra cuenta: la pestaña que
+      // adopta el aviso anuncia la salida y la entrada con el usuario de cada
+      // pase (S4, nunca el correo), como haría un cierre seguido de un ingreso.
+      const cuentaVieja = usuarioDe(actual?.pase);
+      const cuentaNueva = usuarioDe(aviso.valor.pase);
+      const cambioCuenta = cambiaFamilia && cuentaVieja !== undefined
+        && cuentaNueva !== undefined && cuentaVieja !== cuentaNueva;
+      if (cambioCuenta) {
+        actual = undefined;
+        emitir(salidas);
+      }
       if (primera || cambiaFamilia) inicioSesion = aviso.enviadoEn ?? aviso.momento;
       actual = aviso.valor;
       ultimoPase = actual.pase;
       invalidada = false;
       demora = 1000;
       agendar(aviso.renovarEn, propio);
-      if (primera || (propio && aviso.enviadoEn !== undefined && cambiaFamilia)) emitir(entradas, actual.pase);
+      if (primera || cambioCuenta
+        || (propio && aviso.enviadoEn !== undefined && cambiaFamilia)) emitir(entradas, actual.pase);
       return true;
     } else if (aviso.tipo === 'esperar') {
       demora = aviso.demora;
