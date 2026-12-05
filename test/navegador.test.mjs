@@ -973,6 +973,33 @@ test('A reintenta con su pase tras el ingreso de B por redirección y la confirm
   assert.equal(e.pedidos.length, 4);
 });
 
+test('T29: adoptar la cuenta de otra pestaña avisa la salida y la entrada', async (t) => {
+  const e = entorno(t, { coordinar: true });
+  const a = e.cliente(), b = e.cliente();
+  const una = paseDe('una', familiaA, 'usuario-a');
+  const otra = paseDe('otra', familiaB, 'usuario-b');
+  const eventos = [];
+  a.alEntrar((p) => eventos.push(['entró', p]));
+  a.alSalir(() => eventos.push('salió'));
+  e.poner(pase(una, inicio + 200_000), respuesta({ nonce: 'b' }), pase(otra, inicio + 200_000));
+  await iniciarCoordinado(e, a);
+  await e.entregar();
+  assert.deepEqual([a.obtenerPase(), b.obtenerPase(), eventos], [una, una, [['entró', una]]]);
+  // Otro usuario ingresa en la pestaña B: la familia cambia y el pase que
+  // comparte el canal pertenece a otra cuenta.
+  const montaje = b.mostrarBoton(nodo());
+  e.cargarGoogle();
+  await montaje;
+  const ingresoB = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  await e.entregar();
+  await ingresoB;
+  // A adopta la sesión de B: terminó una sesión y empezó otra, y la pestaña
+  // lo anuncia; sin aviso seguiría enviando el pase de otra cuenta.
+  assert.deepEqual([[a.obtenerPase(), b.obtenerPase()], eventos],
+    [[otra, otra], [['entró', una], 'salió', ['entró', otra]]]);
+});
+
 for (const [caso, respuestaCierre] of [
   ['sin familia', () => respuesta({ estado: 'cerrado' })],
   ['otra familia', () => cerrado(familiaB)],

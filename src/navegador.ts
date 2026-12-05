@@ -371,13 +371,25 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     if (aviso.tipo === 'renovado' || aviso.tipo === 'ingreso') {
       const primera = !actual;
       const cambiaFamilia = familia !== familiaActual;
+      // Un ingreso de otra familia puede ser otra cuenta: la pestaña que
+      // adopta el aviso anuncia la salida y la entrada con el usuario de cada
+      // pase (S4, nunca el correo), como haría un cierre seguido de un ingreso.
+      const cuentaVieja = usuarioDe(actual?.pase);
+      const cuentaNueva = usuarioDe(aviso.valor.pase);
+      const cambioCuenta = cambiaFamilia && cuentaVieja !== undefined
+        && cuentaNueva !== undefined && cuentaVieja !== cuentaNueva;
+      if (cambioCuenta) {
+        actual = undefined;
+        emitir(salidas);
+      }
       if (primera || cambiaFamilia) inicioSesion = aviso.enviadoEn ?? aviso.momento;
       actual = aviso.valor;
       ultimoPase = actual.pase;
       invalidada = false;
       demora = 1000;
       agendar(aviso.renovarEn, propio);
-      if (primera || (propio && aviso.enviadoEn !== undefined && cambiaFamilia)) emitir(entradas, actual.pase);
+      if (primera || cambioCuenta
+        || (propio && aviso.enviadoEn !== undefined && cambiaFamilia)) emitir(entradas, actual.pase);
       return true;
     } else if (aviso.tipo === 'esperar') {
       demora = aviso.demora;
