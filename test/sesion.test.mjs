@@ -198,6 +198,54 @@ test('un fallo entre consumir el intento y firmar el pase de recuperación no pi
   assert.equal((await sesion.verificar(recuperada.pase)).ok, true);
 });
 
+test('dos fallas de firma seguidas en recuperar no consumen el intento: el sondeo siguiente lo recupera', async () => {
+  // Punto 3 de R4-002 (T27): la firma de la recuperación se repite una sola vez; si el
+  // intento y su reintento fallan, el error se propaga como fallo de infraestructura y el
+  // navegador repite el sondeo completo.
+  // Análisis: acá NO queda consumido el intento, porque el almacén no muta nada para una
+  // huella activa («sin girar») y el vínculo HMAC es revalidable; además la firma es
+  // determinista con los datos fijos del vínculo (el `iat` no sale del reloj), así que la
+  // llamada siguiente reproduce el pase completo. El margen es todo el plazo del pase
+  // original (15 minutos) y, pasado, se puede rehacer el ingreso con un desafío nuevo.
+  // Esta prueba fija ese comportamiento como garantía: si una mutación antes de firmar
+  // llega a la ruta de recuperación, pasa a RED.
+  const { sesion } = await preparar();
+  const intento = Buffer.alloc(16, 1).toString('base64url');
+  const entrada = await sesion.entrar({ sub: 'persona' }, intento);
+  // Inyección: la firma Ed25519 falla DOS veces seguidas en la misma recuperación,
+  // agotando el único reintento que tiene la llamada.
+  const signOriginal = crypto.subtle.sign.bind(crypto.subtle);
+  let fallasPendientes = 0;
+  crypto.subtle.sign = async (algoritmo, llave, datos) => {
+    if (llave.algorithm?.name === 'Ed25519') {
+      if (fallasPendientes > 0) {
+        fallasPendientes--;
+        throw new Error('inyeccion: firma fallida');
+      }
+    }
+    return signOriginal(algoritmo, llave, datos);
+  };
+  let rechazo;
+  try {
+    fallasPendientes = 2;
+    rechazo = await sesion.recuperar(entrada.secreto, intento, entrada.vinculoIntento).then(() => undefined, (error) => error);
+  } finally {
+    crypto.subtle.sign = signOriginal;
+  }
+  assert.equal(fallasPendientes, 0, 'las dos firmas fallaron antes de que la prueba siga');
+  assert.ok(rechazo instanceof Error, 'la doble falla se propaga como error, no como respuesta');
+  assert.equal(rechazo.message, 'inyeccion: firma fallida');
+  // El sondeo del navegador repite el pedido completo: nada se consumió.
+  const recuperada = await sesion.recuperar(entrada.secreto, intento, entrada.vinculoIntento);
+  assert.equal(recuperada.pase, entrada.pase, 'la firma determinista reproduce exactamente el pase original');
+  assert.equal(recuperada.vence, entrada.vence);
+  assert.equal((await sesion.verificar(recuperada.pase)).ok, true);
+  // La familia quedó intacta: la huella entregada sigue renovando la cadena normalmente.
+  const girada = await sesion.renovar(entrada.secreto);
+  assert.ok(girada);
+  assert.equal(decodificar(girada.pase.split('.')[1]).familia, decodificar(entrada.pase.split('.')[1]).familia);
+});
+
 test('vencimiento a 30 días, solo avanza al girar y no se extiende con reintentos ni con entrada inválida', async () => {
   const { sesion, avanzar } = await preparar();
   const vence = await sesion.entrar({ sub: 'vence' });
