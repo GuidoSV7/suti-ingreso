@@ -1,9 +1,13 @@
-# Solo entra lo necesario para compilar y ejecutar el ejemplo.
+# Solo entra lo necesario para compilar y ejecutar el ejemplo: manifiestos,
+# los tsconfig, los archivos TypeScript de src/ y los cuatro archivos del ejemplo.
+# La excepción de src/ deja pasar solo *.ts: ningún archivo local de configuración
+# ni credencial de ese árbol entra al contexto (T23, 2026-12-05).
 **
 !package.json
 !package-lock.json
-!tsconfig.json
+!tsconfig*.json
 !src/
+src/**/*
 !src/**/*.ts
 !ejemplo/
 !ejemplo/servidor.mjs

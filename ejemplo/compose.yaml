@@ -2,6 +2,8 @@ services:
   ingreso:
     image: suti-ingreso-ejemplo:local
     pull_policy: never
+    # Reinicio automático del servicio: el almacén en memoria no conserva sesiones al reiniciar (T23, 2026-12-05).
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: ejemplo/Dockerfile
