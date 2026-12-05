@@ -659,3 +659,15 @@ Decisión para la corrección de T11: «Vincular la recuperación al intento (re
 
 - PR #18 unido a `main` (`51da54a`); confirmado con gh (el push del dueño no llegó a GitHub y se unió con su permiso explícito). La punta quedó validada por el dueño en copia aparte (224/2/0, compila).
 - Ronda 3 en tres tandas de hasta tres carriles (G10): **ronda 3a** T26 (puerta de borrado por correo, issue #17, sirve a Suti cuentas que solo tiene la huella del registro), T27 (doble falla de firma en `recuperar`: prueba con dos fallas seguidas + arreglo propuesto o pendiente anotado), T33 (doc falsa: README sin `claveConexion`, `docs/rutas.md` con el prefijo vacío y `docs/navegador.md`); **ronda 3b** T28 (reloj del cliente adelantado >15 min bloquea el ingreso, `src/navegador.ts`), T29 (adopción de cuenta entre pestañas sin aviso, `src/navegador.ts`), T30 (IPv6 esquiva el límite por conexión y puede bloquear `/nonce`, `src/limites.ts`); **ronda 3c** T31 (nonce vencido en modo redirección muestra JSON crudo) y T32 (el botón desaparece si falla el remontado).
+
+### L16 — Publicación de 0.2.0, prueba en navegador real y corrección del remontaje (2026-12-05)
+
+> Tu publicalo
+> Si, tù hace todo lo que falta
+
+- 0.2.0 publicada: etiqueta `v0.2.0` sobre `d5158b9`, workflow `publicar` 47507001150 en verde; instalada e importada en un proyecto limpio.
+- Prueba en Chromium real con un Google falso (ejemplo del repo, TLS local): entrar, recargar y cerrar; reloj del cliente adelantado 16 minutos; cambio de cuenta entre pestañas; redirección normal y con desafío vencido: bien.
+- Fallo encontrado, presente en la 0.2.0 y no en la 0.1.0: `remontar` vaciaba el contenedor después de `mostrarBoton`, así que el botón desaparecía al cerrar sesión aun sin fallas (entró con `3993a7c`). La prueba de T32 no lo veía porque su GIS falso no dibuja en el contenedor. Corregido con una prueba nueva (RED sin el arreglo) y versión 0.2.1, sin publicar.
+- R4-002 queda aceptado como está, por la delegación del dueño y la prueba de doble falla de `fb3d8b2`.
+- Etiqueta `siguiente`: se deja donde está, sin mover ni borrar.
+- Sin probar: Google real, iPhone y proxy TLS real.

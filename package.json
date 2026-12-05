@@ -1,6 +1,6 @@
 {
   "name": "@suti/ingreso",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Ingreso con Google y sesión propia para Node y Cloudflare Workers",
   "license": "MIT",
   "type": "module",

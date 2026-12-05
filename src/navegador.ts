@@ -771,8 +771,9 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
         if (boton && boton.contenedor !== contenedor) return; // Un montaje explícito tomó otro contenedor.
         const previa = edicion;
         try {
-          await mostrarBoton(contenedor);
+          // El aviso anterior se limpia antes: después de montar, borraría el botón.
           contenedor.textContent = '';
+          await mostrarBoton(contenedor);
           return;
         } catch (error) {
           if (vida.signal.aborted || cierre) return;
