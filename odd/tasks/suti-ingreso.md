@@ -260,9 +260,9 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 
 
-- T23 — Pendientes `review-65b423eedf43d618` filas `R1-001` (`.dockerignore`) y `R4-001` (`ejemplo/compose.yaml`): excepción de `src/` solo archivos TS y política de reinicio del ejemplo: rama `feat/docker-reinicio`. En curso.
-- T24 — Pendientes `review-65b423eedf43d618` filas `R2-001`/`R3-001` (margen del certificado efímero en `test/ejemplo.test.mjs`) y `R2-002`/`R3-002` (`test/ejemplo-contenedor.test.mjs`): rama `feat/ejemplo-cert`. En curso.
-- T25 — Pendientes `review-eebc30d31d8c25a1` filas `R2-001`/`R2-002` (`docs/sesion.md`, `test/contrato-publico.test.mjs`): rama `feat/constitu-correo`. En curso.
+- T23 — Pendientes `review-65b423eedf43d618` filas `R1-001` (`.dockerignore`) y `R4-001` (`ejemplo/compose.yaml`): excepción de `src/` solo archivos TS y política de reinicio del ejemplo: rama `feat/docker-reinicio`. Cerrado con `18d7f45` (PR #18).
+- T24 — Pendientes `review-65b423eedf43d618` filas `R2-001`/`R3-001` (margen del certificado efímero en `test/ejemplo.test.mjs`) y `R2-002`/`R3-002` (`test/ejemplo-contenedor.test.mjs`): rama `feat/ejemplo-cert`. Cerrado con `65c8001` (PR #18).
+- T25 — Pendientes `review-eebc30d31d8c25a1` filas `R2-001`/`R2-002` (`docs/sesion.md`, `test/contrato-publico.test.mjs`): rama `feat/constitu-correo`. Cerrado con `f67c87c` (PR #18).
 
 
 ## Log
@@ -631,3 +631,23 @@ Decisión para la corrección de T11: «Vincular la recuperación al intento (re
 - PR #16 unido a `main` (`3878504`) con permiso del dueño. Rama de integración limpiada en local y en origin. El typo «atedidas» quedó solo en el mensaje del commit `89d96fe`, no en archivos.
 - Segunda ronda de pendientes por G10: T23 (`.dockerignore` + política de reinicio del ejemplo), T24 (margen del certificado efímero + distinción de arranque en pruebas de imagen) y T25 (aclaración de correo en docs y prueba pública) — tres carriles con archivos que no se pisan.
 - Puerta G9 de la ronda 2 sobre `f67c87c+65c8001+18d7f45` (punta `feat/post-010-ronda2`): `tsc` OK; suite completa 226 pruebas (224 pasan, 2 omitidas por guardas de diseño con opt-in, 0 fallos); workerd PASS. Verificación independiente: T23 APTO (contexto de imagen con sentinelas: en base entran `config-local.json`, `secreto.json` y `tsconfig.json` de `src/, en candidato ninguno`) y T25 sin bloqueantes. Restos de `docker save` del verificador limpiados del `main` local y clones temporales borrados. Pendiente: abrir pedido a `main`; el merge lo decide el dueño.
+### L15 — Tercera ronda post-0.1.0 (2026-12-05)
+
+> 1. Uní el PR #18. Lo validé en una copia aparte: 224 pasan, 2 omitidas, 0 fallos y compila. No corrí workerd.
+> 2. Arrancá el issue #17 (puerta de borrado por correo para la 0.2.0). Suti cuentas lo necesita: hoy, con ingreso montado, borrar una persona quita su registro y después falla, y su sesión y correo quedan en ingreso.sqlite. En el PR explicá cómo lo va a usar cuentas, que solo tiene la huella de su registro. No publiques la versión.
+> 3. R4-002 no me parece cerrado: la firma se reintenta una sola vez. Si falla las dos veces, en recuperar el intento ya quedó consumido. Escribí una prueba con dos fallas seguidas y proponé un arreglo, o explicá por qué se acepta y dejalo anotado como pendiente.
+> 4. Comprobá estos hallazgos de una revisión hecha solo leyendo el código. Reproducí cada uno con una prueba antes de corregirlo; si no se reproduce, decímelo:
+>    - Un reloj del cliente adelantado más de 15 minutos impide ingresar (src/navegador.ts).
+>    - El límite por conexión se puede esquivar con IPv6 y llegar a bloquear /nonce (src/limites.ts).
+>    - Con varias pestañas se puede adoptar otra cuenta sin avisar (src/navegador.ts).
+>    - En modo redirección, un nonce vencido muestra JSON crudo.
+>    - El botón desaparece si falla al remontarse.
+>    - Documentación que no coincide con el código: README.md omite claveConexion; revisá docs/rutas.md (incluido el prefijo vacío) y docs/navegador.md.
+> 5. Registro de paquetes: decime si la corrección para que solo publique suti-publicar ya está desplegada y, si no, qué falta. No edites el repo suti, que lo usa otro agente, y no despliegues.
+> 6. Listame los worktrees que se pueden limpiar y proponé qué hacer con la etiqueta siguiente. No la muevas ni la borres todavía.
+> Reglas: nada directo a main, tampoco notas de bitácora (el commit aaeeffa entró sin PR). Salvo el #18, no unas nada sin mi sí. No publiques versiones, no despliegues y no toques etiquetas. Al terminar, decime qué reprodujiste, qué corregiste, qué probaste de verdad (incluido workerd) y qué quedó sin probar.
+> hace de 3 en 3 en worktress paralelos hasta terminar todo
+> haces push PR y sigues
+
+- PR #18 unido a `main` (`51da54a`); confirmado con gh (el push del dueño no llegó a GitHub y se unió con su permiso explícito). La punta quedó validada por el dueño en copia aparte (224/2/0, compila).
+- Ronda 3 en tres tandas de hasta tres carriles (G10): **ronda 3a** T26 (puerta de borrado por correo, issue #17, sirve a Suti cuentas que solo tiene la huella del registro), T27 (doble falla de firma en `recuperar`: prueba con dos fallas seguidas + arreglo propuesto o pendiente anotado), T33 (doc falsa: README sin `claveConexion`, `docs/rutas.md` con el prefijo vacío y `docs/navegador.md`); **ronda 3b** T28 (reloj del cliente adelantado >15 min bloquea el ingreso, `src/navegador.ts`), T29 (adopción de cuenta entre pestañas sin aviso, `src/navegador.ts`), T30 (IPv6 esquiva el límite por conexión y puede bloquear `/nonce`, `src/limites.ts`); **ronda 3c** T31 (nonce vencido en modo redirección muestra JSON crudo) y T32 (el botón desaparece si falla el remontado).
