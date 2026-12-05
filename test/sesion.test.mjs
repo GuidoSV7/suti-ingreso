@@ -142,6 +142,62 @@ test('gracia exacta de 10 segundos, incluso tras otro giro y cambio de llave; re
   assert.ok(await sesion.renovar(otraFamilia.secreto));
 });
 
+test('un fallo entre guardar el giro y firmar el pase no pierde la respuesta', async () => {
+  const { sesion, avanzar } = await preparar();
+  const inicial = await sesion.entrar({ sub: 'persona' });
+  // Inyección: la firma Ed25519 falla una vez, justo después de que el almacén guardó el giro.
+  const signOriginal = crypto.subtle.sign.bind(crypto.subtle);
+  let fallaPendiente = false;
+  crypto.subtle.sign = async (algoritmo, llave, datos) => {
+    if (llave.algorithm?.name === 'Ed25519' && fallaPendiente) {
+      fallaPendiente = false;
+      throw new Error('inyeccion: firma fallida tras guardar');
+    }
+    return signOriginal(algoritmo, llave, datos);
+  };
+  let girada;
+  try {
+    fallaPendiente = true;
+    girada = await sesion.renovar(inicial.secreto);
+  } finally {
+    crypto.subtle.sign = signOriginal;
+  }
+  assert.equal((await sesion.verificar(girada.pase)).ok, true);
+  assert.notEqual(girada.secreto, inicial.secreto);
+  avanzar(1000);
+  // La respuesta es exactamente la que el giro guardado reproduce: reintento dentro de la gracia.
+  assert.deepEqual(await sesion.renovar(inicial.secreto), girada);
+  // El pase anterior quedó revocado como giro pero sigue verificando offline hasta su exp.
+  assert.equal((await sesion.verificar(inicial.pase)).ok, true);
+  // El sucesor entregado renueva la cadena normalmente.
+  avanzar(1000);
+  assert.ok(await sesion.renovar(girada.secreto));
+});
+
+test('un fallo entre consumir el intento y firmar el pase de recuperación no pierde la respuesta', async () => {
+  const { sesion } = await preparar();
+  const intento = Buffer.alloc(16, 1).toString('base64url');
+  const entrada = await sesion.entrar({ sub: 'persona' }, intento);
+  // Inyección: la firma Ed25519 falla una vez, justo después de que el almacén consumió el intento.
+  const signOriginal = crypto.subtle.sign.bind(crypto.subtle);
+  let fallaPendiente = false;
+  crypto.subtle.sign = async (algoritmo, llave, datos) => {
+    if (llave.algorithm?.name === 'Ed25519' && fallaPendiente) {
+      fallaPendiente = false;
+      throw new Error('inyeccion: firma fallida tras consumir el intento');
+    }
+    return signOriginal(algoritmo, llave, datos);
+  };
+  let recuperada;
+  try {
+    fallaPendiente = true;
+    recuperada = await sesion.recuperar(entrada.secreto, intento, entrada.vinculoIntento);
+  } finally {
+    crypto.subtle.sign = signOriginal;
+  }
+  assert.equal((await sesion.verificar(recuperada.pase)).ok, true);
+});
+
 test('vencimiento a 30 días, solo avanza al girar y no se extiende con reintentos ni con entrada inválida', async () => {
   const { sesion, avanzar } = await preparar();
   const vence = await sesion.entrar({ sub: 'vence' });
