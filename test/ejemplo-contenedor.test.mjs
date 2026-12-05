@@ -1,3 +1,27 @@
+// Prueba Compose y las comprobaciones de imagen del ejemplo.
+//
+// Qué instala necesita: Docker Engine con el plugin de Compose integrado,
+// invocado como `docker compose` (una sola palabra), como lo traen Docker
+// Desktop y los paquetes oficiales de Docker. El binario aparte
+// `docker-compose` de la versión 1 no sirve: la prueba corre
+// `docker --config /var/empty --host unix:///var/run/docker.sock compose ...`.
+// El socket tiene que estar en `/var/run/docker.sock`.
+//
+// Arranque explícito contra `CMD` del Dockerfile:
+// - La prueba de Compose (`SUTI_PRUEBA_COMPOSE=1` para activarla) no construye
+//   ni ejecuta la imagen; solo valida la declaración con `docker compose config`
+//   y el arranque con estrés de la variable.
+// - La prueba de la imagen tampoco usa el contenedor: levanta el servidor
+//   del ejemplo llamando al binario explícitamente de Node (`node
+//   ejemplo/servidor.mjs`) en el anfitrión, no dentro del contenedor. Así
+//   que ninguna de las dos prueba el arranque con `CMD` del Dockerfile
+//   (`["node", "ejemplo/servidor.mjs"]`): ese queda para una corrida manual
+//   del compose.
+// - Ninguna de las dos se corre por defecto: la de Compose se activa con
+//   `SUTI_PRUEBA_COMPOSE=1`; la de la imagen pide que `node --test` la
+//   invoque con `-` como `argv[1]` (la prueba salta su condición si eso
+//   no se cumple).
+
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';

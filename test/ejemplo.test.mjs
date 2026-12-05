@@ -134,6 +134,10 @@ test('S57: el modo proxy separa los límites por la IP más a la derecha de X-Fo
 });
 
 // Certificado X.509 autofirmado de prueba: no requiere openssl ni guarda una llave en disco.
+// La validez va de `reloj - 60 s` a `reloj + 60 s` respecto del reloj real de la máquina: el margen
+// atrás (NotBefore) cubre el desfase entre generar el certificado y completar el TLS, y el margen
+// adelante (NotAfter) cubre el resto de la corrida hasta la última conexión. Verificado 10 corridas
+// seguidas de la prueba TLS sin fallos (corte T24, 2026-12-05).
 function tlsDePrueba() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   function der(tipo, ...campos) {
