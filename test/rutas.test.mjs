@@ -102,6 +102,14 @@ async function error(res, status, motivo) {
   assert.equal(res.headers.get('Location'), null);
 }
 
+// Los errores de la fase de desafío en modo redirección vuelven a la página con el
+// código fijo en la consulta, sin cookies y sin cuerpo JSON.
+async function vueltaAviso(res) {
+  await respuesta(res, 303);
+  assert.equal(res.headers.get('Location'), '/bienvenida?suti=reintentar');
+  assert.deepEqual(res.headers.getSetCookie(), []);
+}
+
 async function desafio(rutas, modo = 'ventana', prefijo = '/ingreso') {
   const res = await json(rutas, `${prefijo}/nonce`, { modo });
   const { nonce } = await res.clone().json().catch(() => ({}));
@@ -186,7 +194,8 @@ test('ventana: el nonce depende de la cookie y del modo, y se usa una vez sin me
   }
   const credRed = e.firmar(red.nonce);
   await error(await ventana(e.rutas, credRed, red.cookie), 401, 'comprobante-invalido');
-  await error(await formulario(e.rutas, `credential=${cred}&g_csrf_token=csrf`, `g_csrf_token=csrf; ${a.cookie}`), 401, 'comprobante-invalido');
+  // La misma credencial en modo redirección vuelve a la página con el aviso fijo.
+  await vueltaAviso(await formulario(e.rutas, `credential=${cred}&g_csrf_token=csrf`, `g_csrf_token=csrf; ${a.cookie}`));
   await error(await ventana(e.rutas, 'sin-desafio', a.cookie), 401, 'comprobante-invalido');
   assert.deepEqual(e.llamadas.entrar, []);
   assert.equal(e.sesiones.size, 0);
@@ -337,6 +346,25 @@ test('redirección: una verificación que termina después del plazo no crea una
   assert.deepEqual([e.llamadas.google.length, e.llamadas.entrar, e.sesiones.size], [1, [], 0]);
 });
 
+test('redirección: un desafío vencido, no válido o una verificación caída vuelven a la página, no JSON crudo', async () => {
+  const e = entorno();
+  const d = await desafio(e.rutas, 'redireccion');
+  const cuerpo = `credential=${e.firmar(d.nonce)}&g_csrf_token=csrf`;
+  const cookie = `g_csrf_token=csrf; ${d.cookie}`;
+  e.avanzar(300_000); // El desafío vence a los cinco minutos desde su emisión.
+  await vueltaAviso(await formulario(e.rutas, cuerpo, cookie));
+  // Sin la cookie del desafío el comprobante tampoco vale.
+  await vueltaAviso(await formulario(e.rutas, cuerpo, 'g_csrf_token=csrf'));
+  // Google caído durante el desafío también vuelve a la página.
+  await vueltaAviso(await formulario(e.rutas, 'credential=falla&g_csrf_token=csrf', cookie));
+  assert.deepEqual([e.llamadas.entrar, e.sesiones.size], [[], 0]);
+  // Cuando la conexión queda limitada, la vuelta sigue a la página, con el aviso en la consulta.
+  for (let i = 0; i < 8; i++) await vueltaAviso(await formulario(e.rutas, 'credential=falso&g_csrf_token=csrf', cookie));
+  const limitada = await formulario(e.rutas, 'credential=falso&g_csrf_token=csrf', cookie);
+  await vueltaAviso(limitada);
+  assert.equal(limitada.headers.get('Retry-After'), '60');
+});
+
 test('redirección: Google envía formulario y doble CSRF; el éxito emite solo cookies y una vuelta fija', async () => {
   const e = entorno();
   const d = await desafio(e.rutas, 'redireccion');
@@ -364,7 +392,7 @@ test('redirección: Google envía formulario y doble CSRF; el éxito emite solo 
   assert.equal(res.headers.get('Location'), '/bienvenida');
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), null);
   assert.deepEqual(res.headers.getSetCookie(), [RENOVACION + '=secreto-entrada' + atributosRenovacion, borrarDesafio(d, 'None')]);
-  await error(await formulario(e.rutas, cuerpo, cookie), 401, 'comprobante-invalido');
+  await vueltaAviso(await formulario(e.rutas, cuerpo, cookie)); // Comprobante reutilizado.
   assert.deepEqual(e.llamadas.google, [cred, cred]);
   assert.deepEqual(e.llamadas.entrar, [{ sub: 'google-sub', correo: 'persona@example.test' }]);
 });
