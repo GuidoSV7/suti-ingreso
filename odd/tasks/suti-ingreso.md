@@ -254,9 +254,9 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 - T19 — S57, A7: imagen, Compose y variables en `c36962b`; aislamiento por cliente en `d13694a`. S57/A7 verificados por G6 en `d13694a` y revisión aprobada y consumida. Integrado después de T13 en `1f5d9ba` y `7e94a75`; no se desplegó.
 
-- T20 — Pendiente «Sesión `R4-002`» (la renovación firma el pase antes de guardar; un fallo entre los dos pasos no pierde la respuesta ni deja al cliente sin pase para reintentar): rama `feat/renovacion-sesion` en `.worktrees/sesion-renovacion`. En curso.
-- T21 — Pendientes «Google `R1-001`, `R1-002`» (medir la presión sobre el cupo de descargas al arrancar y reducir la redundante): rama `feat/google-cupo-arranque` en `.worktrees/google-cupo`. En curso.
-- T22 — Pendientes «`S43`» (contención real del cierre entre dos conexiones), «Sesión `R4-003`» (espera síncrona bajo contención bloquea el bucle de eventos) y «Sesión `R3-002`» (bandera de SQLite al proceso hijo): rama `feat/sqlite-bloqueo-contencion` en `.worktrees/sqlite-bloqueos`. En curso.
+- T20 — Pendiente «Sesión `R4-002`»: `26a6739` corrige `renovar` y `recuperar` con un reintento determinista de firma; 14/14 enfocadas; RED 2/2 y GREEN 14/14 en clon normal; commit de integración `4f21105`. Cerrado.
+- T21 — Pendientes «Google `R1-001`, `R1-002`»: medido sin defecto (0 descargas al arrancar, 1 por camino completo y compartida); `39a3475` agrega las pruebas cerco con RED comprobado inyectando un exceso simulado; 40/40; commit de integración `9ee7603`. Cerrado.
+- T22 — Pendientes «`S43`», «Sesión `R4-003`» y «Sesión `R3-002`»: `8c6c358` agrega la prueba de contención real entre dos conexiones, el reintento asíncrono de 20 ms con tope de 5 s y el traslado de la bandera de SQLite al hijo; RED 2/2 y GREEN 10/10 en clon normal; commit de integración `53ad14c`. Cerrado.
 
 
 ## Log
@@ -610,3 +610,9 @@ Decisión para la corrección de T11: «Vincular la recuperación al intento (re
 - Por pedido del dueño: issue #11 (proteger `main`) queda sin aplicar; se retiraron los cuatro worktrees integrados (`.worktrees/{rescate,workflow,registro-fix,bitacora-cierre}`) y sus ramas locales.
 - G2.2/G12: el pendiente del registro (S11/S14) espera la palabra del dueño para los dos despliegues de Verdaccio; no se encara.
 - Arranca el primer corte de pendientes post-0.1.0 según el orden de la tabla: T20 (renovación de sesión), T21 (cupo de descargas de Google) y T22 (contención y bloqueos de SQLite), en tres carriles paralelos con archivos que no se pisan (G10).
+
+### L13 — Ronda T20–T22 terminada (2026-12-05)
+
+- Puerta G9 en los tres carriles: suite completa 222 pruebas (220 pasan, 2 omitidas por `node:sqlite`), workerd PASS (1/1 por carril), `tsc` y build en verde.
+- Verificación de riesgo en clones normales (`mktemp -d`): T20 RED 2/2 sobre `31cbfb1` (las dos pruebas nuevas fallan sin el arreglo) y GREEN 14/14 en `26a6739`; T22 RED 2/2 (S43 y R4-003 sin el arreglo) y GREEN 10/10 en `8c6c358`; `tsc` OK en ambos. Evidencia: `/tmp/gentle-shell-guido/gplxfFxG/tmp.jImzDXPnm2/evidencia/`.
+- Integración: ramas por carril → `feat/post-010-pendientes` con `cherry-pick -x` de `26a6739`, `8c6c358` y `39a3475` (arboles de T20/T22/T21 identificados en los clones). Commit de docs `89d96fe` cierra las filas de pendientes. Pendiente: abrir el pedido a `main` (la puerta va con la punta de la rama de integración) y el merge lo decide el dueño.
