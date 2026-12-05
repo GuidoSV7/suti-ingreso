@@ -1362,7 +1362,8 @@ test('S46/S47: un ingreso confirmado después del primer envío prevalece sobre 
   assert.deepEqual([a.obtenerPase(), eventos], [nuevo, [nuevo]]);
   await e.avanzar(1_999);
   assert.equal(e.pedidos.length, 5);
-  await e.avanzar(1); await primero;
+  await e.avanzar(1);
+  await primero;
   comprobarPedido(e.pedidos[5], 'https://app.example/ingreso/renovar', { intento: 'uno' });
   assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length, e.botones.length], [nuevo, [nuevo], 6, 2]);
 });
@@ -1585,4 +1586,42 @@ for (const disponer of [false, true]) test(`T17 segundo plazo: iniciar vuelve a 
   assert.deepEqual([e.pedidos.length, resultado, a.obtenerPase(), eventos],
     disponer ? [4, null, null, []] : [5, nuevo, nuevo, [nuevo]]);
   assert.deepEqual(e.pedidos.map(({ cuerpo }) => cuerpo), Array(disponer ? 4 : 5).fill({}));
+});
+
+test('T32: si el remontaje falla, el contenedor avisa y el botón reintenta solo', async (t) => {
+  const e = entorno(t);
+  const a = e.cliente();
+  const contenedor = nodo();
+  // Sin pase ni cierre: confusiones con una cancelación descartadas.
+  const eventos = [];
+  a.alSalir(() => eventos.push('salió'));
+  a.alEntrar(() => eventos.push('entró'));
+  // El desafío monta el botón; el comprobante se pierde en vuelo, el sondeo
+  // no confirma y el remontaje dos veces falla antes de montar de nuevo.
+  e.poner(respuesta({ nonce: 'uno' }), () => { throw new TypeError('Respuesta cortada'); },
+    respuesta({ motivo: 'ingreso-no-confirmado' }, 409),
+    respuesta({ motivo: 'rechazo' }, 403), respuesta({ motivo: 'rechazo' }, 403),
+    respuesta({ nonce: 'dos' }));
+  const montaje = a.mostrarBoton(contenedor);
+  e.cargarGoogle();
+  await montaje;
+  const ingreso = e.configuraciones[0].callback({ credential: 'comprobante' });
+  await vaciar();
+  // El remontaje queda reintentando: la promesa del callback termina solo con el
+  // botón montado de nuevo o al agotar el resguardo, no antes.
+  // Un remontaje que falla no deja la página muda: el motivo queda en el contenedor.
+  assert.equal(contenedor.textContent, 'No se pudo preparar el ingreso con Google.');
+  assert.deepEqual([a.obtenerPase(), eventos, e.pedidos.length], [null, [], 4]);
+  // Y el cliente reintenta solo: el primer reintento falla y el segundo monta.
+  await e.avanzar(999);
+  assert.deepEqual([contenedor.textContent, e.pedidos.length, e.botones.length],
+    ['No se pudo preparar el ingreso con Google.', 4, 1]);
+  await e.avanzar(1);
+  assert.deepEqual([contenedor.textContent, e.pedidos.length], ['No se pudo preparar el ingreso con Google.', 5]);
+  await e.avanzar(1_999);
+  assert.equal(e.pedidos.length, 5);
+  await e.avanzar(1);
+  await ingreso;
+  comprobarPedido(e.pedidos.at(-1), 'https://app.example/ingreso/nonce', { modo: 'ventana' });
+  assert.deepEqual([e.pedidos.length, e.botones.length, contenedor.textContent], [6, 2, '']);
 });
