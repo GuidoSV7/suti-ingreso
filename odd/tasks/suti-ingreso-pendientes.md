@@ -4,14 +4,14 @@ No modifican las decisiones sobre la 0.1.0. Los puntos operativos y las pruebas 
 
 | Origen | Archivo o área | Pendiente | Cuándo |
 | --- | --- | --- | --- |
-| Sesión `R4-002` | `src/sesion.ts`, almacenes | La renovación se guarda antes de firmar el pase; un fallo entre los dos pasos puede perder la respuesta. | Primero después de la 0.1.0. |
+| Sesión `R4-002` | `src/sesion.ts`, almacenes | La renovación se guarda antes de firmar el pase; un fallo entre los dos pasos puede perder la respuesta. | Hecho: la firma reintenta una vez con los datos fijados por el almacén, en `renovar` y `recuperar` (corte T20, 2026-12-05). |
 | Sesión `R1-001` | `src/sqlite.ts` | Acotar el crecimiento de huellas de familias activas. | Con `depurar`. |
-| Sesión `R3-002` | `test/sqlite.test.mjs` | Trasladar el flag de SQLite al proceso hijo cuando Node lo requiera. | Al tocar esas pruebas. |
-| Sesión `R4-003`, navegador `R3-002` | `src/sqlite.ts` | Una espera síncrona bajo contención puede bloquear el bucle de eventos. | Después de la 0.1.0. |
-| Google `R1-001`, `R1-002` | `src/google.ts` | Medir la presión sobre el cupo de descargas al arrancar. | Después de la 0.1.0. |
+| Sesión `R3-002` | `test/sqlite.test.mjs` | Trasladar el flag de SQLite al proceso hijo cuando Node lo requiera. | Hecho: el hijo hereda `execArgv` y con él la bandera (corte T22, 2026-12-05). |
+| Sesión `R4-003`, navegador `R3-002` | `src/sqlite.ts` | Una espera síncrona bajo contención puede bloquear el bucle de eventos. | Hecho: la espera de ocupado pasa a reintento asíncrono de 20 ms con tope de 5 s, sin bloquear el bucle (corte T22, 2026-12-05). |
+| Google `R1-001`, `R1-002` | `src/google.ts` | Medir la presión sobre el cupo de descargas al arrancar. | Hecho: medido sin exceso (corte T21, 2026-12-05). El arranque no descarga y toda la ruta suma una descarga perezosa y compartida; pruebas cerco agregadas. |
 | Google `R4-002` | `src/nonce.ts` | Un almacén remoto podría consumir el desafío después del plazo. | Al incorporar el primer almacén remoto. |
 | Rutas `R4-002` | `docs/rutas.md` | Documentar el límite de admisión del anfitrión, separado del de la librería. | Hecho: «Límite de respuestas inválidas por conexión» en `docs/rutas.md` ya separa la responsabilidad del anfitrión (comprobado 2026-12-03). |
-| `S43` | `test/sqlite.test.mjs` | Agregar una prueba de contención real del cierre entre dos conexiones. | Antes de la 0.1.0 si entra en un corte chico. |
+| `S43` | `test/sqlite.test.mjs` | Agregar una prueba de contención real del cierre entre dos conexiones. | Hecho: prueba con dos conexiones y bloqueo real, comprobada por el corte T22 (2026-12-05). |
 | Registro spec `S11`/`S14` | Despliegue de Verdaccio (`VD_CONFIG`) | Hoy `publish: $$authenticated` permite publicar a cualquier usuario existente. La corrección (dos despliegues, autorizados por el dueño) deja `publish: suti-publicar` en `@suti/ingreso` y `@suti/*`. | Al aplicar los despliegues 1 y 2 acordados el 3-dic. |
 | `review-c59995430c8a2c75` `R2-003` | `src/navegador.ts` | Hacer observable el fallo al remontar el botón sin confundirlo con una cancelación esperada. | Al tocar el remontaje; no agregar una API de avisos no pedida en T17. |
 | `review-ff54c16e6910c428` `R3-002` | `test/generar-llaves.test.mjs` | Verificar el lanzamiento de npm y los permisos en Windows, o explicitar una suite solo POSIX. | Al ampliar la matriz a Windows. |
