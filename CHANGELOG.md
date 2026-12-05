@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.2.0
+
+- Puerta `buscarPersonaPorCorreo(correo)` para servicios del dueño (como Suti cuentas) que solo conocen la huella HMAC de la persona: devuelve el `usuario` de su sesión, o `null` si no tiene, para después borrar con `borrarPersona(usuario)`. Requiere `claveCorreo` y un almacén con barrido de correos; sin datos personales en el registro.
+
 ## 0.1.0
 
 - Primera versión de `@suti/ingreso`: ingreso con Google y sesión propia para Node y Cloudflare Workers.

@@ -1,5 +1,5 @@
 import { datosRenovacion, decidirRenovacion, familiaCerrable, PLAZO_RENOVACION_MS } from './almacen.js';
-import type { AlmacenSesion, CorreoGuardado, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
+import type { AlmacenSesion, CorreoBuscado, CorreoGuardado, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
 
 type ParametroSQLite = string | number | null;
 type PendienteSQLite<T> = T | Promise<T>;
@@ -49,6 +49,8 @@ export interface ConexionSQLite {
   exec(sql: string): unknown;
   prepare(sql: string): {
     get(...parametros: ParametroSQLite[]): unknown;
+    /** Lista todas las filas del resultado; la usa listarCorreos para el barrido por correo. */
+    all(...parametros: ParametroSQLite[]): unknown[];
     run(...parametros: ParametroSQLite[]): { changes: number | bigint };
   };
 }
@@ -124,6 +126,10 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
     SELECT huella_sub AS huellaSub, correo_cifrado AS correoCifrado FROM suti_personas
     WHERE usuario = ? AND correo_cifrado IS NOT NULL
   `);
+  const listarCorreos = db.prepare(`
+    SELECT usuario, huella_sub AS huellaSub, correo_cifrado AS correoCifrado FROM suti_personas
+    WHERE correo_cifrado IS NOT NULL
+  `);
   const crearFamilia = db.prepare(`
     INSERT INTO suti_familias (familia, usuario, extra, vence)
     SELECT ?, usuario, ?, ? FROM suti_personas WHERE usuario = ?
@@ -178,6 +184,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
       return alResolver(fila, (dato) => dato.usuario);
     },
     leerCorreo(usuario) { return (leerCorreo.get(usuario) as CorreoGuardado | undefined) ?? null; },
+    listarCorreos() { return reintentar(() => listarCorreos.all() as CorreoBuscado[]); },
     crearFamilia(familia, huella) {
       return transaccion(() => {
         const resultado = crearFamilia.run(familia.familia, familia.extra, familia.vence, familia.usuario);

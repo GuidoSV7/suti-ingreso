@@ -41,9 +41,18 @@ export interface Sesiones {
   confirmarCierre(credencial: CredencialCierre): Promise<string | null>;
   verificar(pase: string): Promise<VerificacionPase>;
   jwks(): Promise<Jwks>;
+  /** Borra persona, sus familias, huellas y correo cifrado (S13). */
   borrarPersona(usuario: string): Promise<void>;
   /** Solo existe al configurar claveCorreo. No se expone por HTTP. */
   correoDe?(usuario: string): Promise<string | null>;
+  /**
+   * Devuelve el usuario de la persona cuyo correo guardado coincide con el recibido, o null si no hay
+   * ninguna (persona sin sesión no es error). La comparación es exacta, contra el correo que Google
+   * trajo verificado. Solo existe al configurar claveCorreo y con un almacén que implemente
+   * listarCorreos; no hay ruta HTTP y el correo no va al registro. El borrado en cascada queda en
+   * borrarPersona(usuario); si vuelve a entrar, es una persona nueva con otro identificador (S13).
+   */
+  buscarPersonaPorCorreo?(correo: string): Promise<string | null>;
 }
 
 function esIdentificador(valor: unknown): valor is string {
@@ -96,8 +105,19 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
     return descifrarCorreo(claveCorreo!, guardado.huellaSub, guardado.correoCifrado);
   }
 
+  async function buscarPersonaPorCorreo(correoBuscado: string): Promise<string | null> {
+    if (typeof correoBuscado !== 'string') throw new TypeError('El correo debe ser una cadena');
+    const { claveCorreo } = await secretosListos();
+    for (const { usuario, huellaSub, correoCifrado } of await almacen.listarCorreos!()) {
+      const plano = await descifrarCorreo(claveCorreo!, huellaSub, correoCifrado);
+      if (plano === correoBuscado) return usuario;
+    }
+    return null;
+  }
+
   return {
     ...(correo && { correoDe }),
+    ...((correo && typeof almacen.listarCorreos === 'function') && { buscarPersonaPorCorreo }),
     async entrar(persona, intento) {
       if (typeof persona.sub !== 'string' || !persona.sub || /[\uD800-\uDFFF]/u.test(persona.sub)) {
         throw new TypeError('sub verificado inválido');

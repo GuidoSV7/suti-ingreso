@@ -11,6 +11,9 @@ export interface PersonaGuardada {
 
 export type CorreoGuardado = Pick<PersonaGuardada, 'huellaSub'> & { correoCifrado: string };
 
+/** Persona con correo guardado y su usuario; lo devuelve listarCorreos para la búsqueda por correo. */
+export type CorreoBuscado = CorreoGuardado & Pick<PersonaGuardada, 'usuario'>;
+
 export interface FamiliaNueva {
   familia: string;
   usuario: string;
@@ -40,6 +43,8 @@ export interface AlmacenSesion {
   guardarPersona(propuesta: PersonaGuardada): Pendiente<string>;
   /** Devuelve el correo cifrado y su huella asociada, o null. Requerido si se configura claveCorreo. */
   leerCorreo?(usuario: string): Pendiente<CorreoGuardado | null>;
+  /** Lista, con usuario, todas las personas que tienen correo cifrado guardado. Opcional: lo habilita buscarPersonaPorCorreo del servicio de sesión. */
+  listarCorreos?(): Pendiente<CorreoBuscado[]>;
   /** Inserta familia y primera huella juntas; devuelve false si ya no existe el usuario. */
   crearFamilia(familia: FamiliaNueva, huella: string): Pendiente<boolean>;
   /** Gira, repite o revoca. Lee el reloj síncrono dentro de la operación, después de obtener exclusividad. Nunca recibe el secreto. */
@@ -133,6 +138,13 @@ export function crearAlmacenMemoria(): AlmacenSesion {
       const persona = personas.get(usuario);
       if (persona?.correoCifrado === undefined) return null;
       return { huellaSub: persona.huellaSub, correoCifrado: persona.correoCifrado };
+    },
+    listarCorreos() {
+      const encontrados: CorreoBuscado[] = [];
+      for (const { usuario, huellaSub, correoCifrado } of personas.values()) {
+        if (correoCifrado !== undefined) encontrados.push({ usuario, huellaSub, correoCifrado });
+      }
+      return encontrados;
     },
     crearFamilia(nueva, huella) {
       if (!personas.has(nueva.usuario)) return false;
