@@ -260,6 +260,14 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 
 
+- T26 — Issue #17 «Puerta de borrado de persona por correo para Suti cuentas»: buscar el `usuario` desde el correo/huella en un carril con la sesión real y el correo cifrado, sin datos personales en el log y respuesta no-error para la persona sin sesión (borrada:false / usuario:null). Decidir variante (a) buscarPorCorreo + borrarPersona o (b) solo puerta de búsqueda: rama `feat/correo-borrado`. En curso.
+- T27 — Pendiente R4-002 (doble falla de firma en `recuperar`): prueba con dos fallas seguidas que muestra el consumo del intento; proponé un arreglo (nuevo intento al recuperarse) o dejalo anotado como aceptado: rama `feat/firma-recuperar`. En curso.
+- T28 — Hallazgo revisión «reloj del cliente adelantado >15 min impide ingresar», `src/navegador.ts`: reproducir con prueba y corregir (o nocimiento justificado): ronda 3b. Pendiente.
+- T29 — Hallazgo «varias pestañas adoptan otra cuenta sin avisar», `src/navegador.ts`: reproducir y resolver: ronda 3b. Pendiente.
+- T30 — Hallazgo «IPv6 esquiva el límite por conexión y puede bloquear /nonce», `src/limites.ts`: reproducir y resolver: ronda 3b. Pendiente.
+- T31 — Hallazgo «nonce vencido en modo redirección muestra JSON crudo»: reproducir y resolver: ronda 3c. Pendiente.
+- T32 — Hallazgo «el botón desaparece si falla el remontado» (fila `review-c59995430c8a2c75 R2-003`): reproducir y resolver: ronda 3c. Pendiente.
+- T33 — Doc falsa: `README.md` omite `claveConexion`; revisar `docs/rutas.md` (con el prefijo vacío) y `docs/navegador.md`: rama `feat/docs-falsas`. En curso.
 - T23 — Pendientes `review-65b423eedf43d618` filas `R1-001` (`.dockerignore`) y `R4-001` (`ejemplo/compose.yaml`): excepción de `src/` solo archivos TS y política de reinicio del ejemplo: rama `feat/docker-reinicio`. Cerrado con `18d7f45` (PR #18).
 - T24 — Pendientes `review-65b423eedf43d618` filas `R2-001`/`R3-001` (margen del certificado efímero en `test/ejemplo.test.mjs`) y `R2-002`/`R3-002` (`test/ejemplo-contenedor.test.mjs`): rama `feat/ejemplo-cert`. Cerrado con `65c8001` (PR #18).
 - T25 — Pendientes `review-eebc30d31d8c25a1` filas `R2-001`/`R2-002` (`docs/sesion.md`, `test/contrato-publico.test.mjs`): rama `feat/constitu-correo`. Cerrado con `f67c87c` (PR #18).
