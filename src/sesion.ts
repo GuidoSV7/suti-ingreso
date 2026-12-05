@@ -135,7 +135,18 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const huellaSiguiente = await huellaSecreto(siguiente);
       const giro = await almacen.rotar(huella, huellaSiguiente, leerReloj, activa.kid);
       if (!giro) return null;
-      return { ...await firmarRenovacion(giro, firma), secreto: base64url(siguiente) };
+      // Pendiente «Sesión R4-002»: el giro ya se guardó antes de firmar y un fallo en la
+      // firma podría perder la respuesta. Con los mismos datos del giro, la firma EdDSA
+      // es determinista y reproduce el mismo pase, así que se repite una vez; si vuelve
+      // a fallar se propaga como error de infraestructura y el reintento con el pase
+      // anterior sigue cubierto por la gracia de 10 segundos.
+      let pase;
+      try {
+        pase = await firmarRenovacion(giro, firma);
+      } catch {
+        pase = await firmarRenovacion(giro, firma);
+      }
+      return { ...pase, secreto: base64url(siguiente) };
     },
     async recuperar(secreto, intento, vinculo, reconsulta = false) {
       const bytes = leerSecreto(secreto);
@@ -155,7 +166,16 @@ export function crearSesiones(config: ConfigSesion): Sesiones {
       const firma = await firmaLista();
       const kidFirma = firma.privadas.has(kid) ? kid : activa.kid;
       if (leerReloj() >= vence) return 'ingreso-no-confirmado';
-      const pase = await firmarRenovacion({ ...datos, kid: kidFirma, emitido }, firma);
+      // Pendiente «Sesión R4-002»: el almacén ya consumió el intento antes de firmar y
+      // un fallo en la firma perdería la respuesta. Con los datos fijados por el almacén
+      // la firma EdDSA es determinista y reproduce el mismo pase, así que se repite una
+      // vez; si vuelve a fallar se propaga como error de infraestructura.
+      let pase;
+      try {
+        pase = await firmarRenovacion({ ...datos, kid: kidFirma, emitido }, firma);
+      } catch {
+        pase = await firmarRenovacion({ ...datos, kid: kidFirma, emitido }, firma);
+      }
       return leerReloj() < vence ? pase : 'ingreso-no-confirmado';
     },
     async cerrar(secreto) {

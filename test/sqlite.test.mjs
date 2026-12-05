@@ -1,11 +1,30 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { crearAlmacenSQLite } from '../dist/sqlite.js';
 import { crearSesiones } from '../dist/sesion.js';
 import { crearRutas } from '../dist/rutas.js';
+
+// Otro proceso conserva el bloqueo de escritura de SQLite hasta que la prueba le avisa por archivo.
+const escritorBloqueo = `
+  import { existsSync } from 'node:fs';
+  import { DatabaseSync } from 'node:sqlite';
+  const [ruta, soltar] = process.argv.slice(1);
+  const db = new DatabaseSync(ruta);
+  db.exec('BEGIN IMMEDIATE');
+  process.send?.('bloqueado');
+  const espera = setInterval(() => {
+    if (!existsSync(soltar)) return;
+    clearInterval(espera);
+    db.exec('COMMIT');
+    db.close();
+    process.exit(0);
+  }, 5);
+`;
 
 async function preparar(t) {
   let sqlite;
@@ -35,6 +54,24 @@ async function preparar(t) {
         },
       } : conexion;
       return { almacen: crearAlmacenSQLite(db), cerrar: () => { conexion.close(); conexiones.delete(conexion); } };
+    },
+    /** Empieza otro proceso con una transacción de escritura abierta sobre esta base; la prueba la suelta con el archivo. */
+    contener() {
+      const soltar = join(directorio, 'soltar');
+      // R3-002: el hijo necesita node:sqlite igual que el padre; se le trasladan las opciones del propio proceso.
+      const hijo = spawn(process.execPath, [...process.execArgv, '--input-type=module', '--eval', escritorBloqueo, ruta, soltar], {
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      });
+      const salida = once(hijo, 'exit');
+      return {
+        hijo, soltar,
+        bloqueado: Promise.race([once(hijo, 'message'), salida]).then((acaso) => (Array.isArray(acaso) ? acaso[0] : acaso)),
+        async terminar() {
+          try { writeFileSync(soltar, ''); } catch { /* la carpeta de la prueba ya se retiró */ }
+          await Promise.race([salida, new Promise((res) => setTimeout(res, 5000))]);
+          if (hijo.exitCode === null && hijo.signalCode === null) hijo.kill();
+        },
+      };
     },
   };
 }
@@ -244,4 +281,70 @@ test('el adaptador impone unicidad y revierte la transacción si el sucesor coli
   assert.equal(otra.rotar('h3', 'h4', () => fin, 'k1'), null);
   assert.equal(otra.rotar('h1', 'h4', () => fin, 'k1'), null);
   assert.equal(otra.rotar('h2', 'h4', () => fin, 'k1').familia, 'f2');
+});
+
+test('S43: el cierre bajo contención real queda revocado una sola vez, desde dos conexiones', { timeout: 15_000 }, async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const config = { claveSub: crypto.getRandomValues(new Uint8Array(32)), claveRenovacion: crypto.getRandomValues(new Uint8Array(32)),
+    reloj: () => 1_800_000_000_000, firma: { kid: 'S43', privada, publica } };
+  const a = crearSesiones({ ...config, almacen: sqlite.abrir().almacen });
+  const b = crearSesiones({ ...config, almacen: sqlite.abrir().almacen });
+
+  const entrada = await b.entrar({ sub: 'uno' });
+  const familia = JSON.parse(Buffer.from(entrada.pase.split('.')[1], 'base64url')).familia;
+
+  const contenedor = sqlite.contener();
+  assert.equal(await contenedor.bloqueado, 'bloqueado', 'la contención no empezó el hijo');
+  t.after(() => contenedor.terminar());
+
+  // Otra conexión ocupada: el cierre debía esperar antes de revocar; la suelta a tiempo fija.
+  const soltar = setTimeout(() => writeFileSync(contenedor.soltar, ''), 1_000);
+  t.after(() => clearTimeout(soltar));
+  await b.cerrar(entrada.secreto);
+  clearTimeout(soltar);
+
+  // Confirmable desde la otra conexión: T8 responde «cerrado» y es idempotente.
+  assert.equal(await a.confirmarCierre({ pase: entrada.pase }), familia);
+  assert.equal(await a.confirmarCierre({ pase: entrada.pase }), familia);
+  assert.equal(await a.confirmarCierre({ secreto: entrada.secreto }), familia);
+
+  // Sin pérdida ni doble revocación: la familia quedó revocada una sola vez y ya no admite renovación.
+  assert.equal(await b.renovar(entrada.secreto), null);
+  assert.equal(await b.renovar(entrada.secreto), null);
+  await contenedor.terminar();
+});
+
+test('R4-003: bajo contención una espera de SQLite no bloquea el bucle de eventos', { timeout: 30_000 }, async (t) => {
+  const sqlite = await preparar(t);
+  if (!sqlite) return;
+  const { privateKey: privada, publicKey: publica } = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const config = { claveSub: crypto.getRandomValues(new Uint8Array(32)), claveRenovacion: crypto.getRandomValues(new Uint8Array(32)),
+    reloj: () => 1_800_000_000_000, firma: { kid: 'R4-003', privada, publica } };
+  const sesiones = crearSesiones({ ...config, almacen: sqlite.abrir().almacen });
+  const entrada = await sesiones.entrar({ sub: 'uno' });
+
+  const contenedor = sqlite.contener();
+  assert.equal(await contenedor.bloqueado, 'bloqueado', 'la contención no empezó el hijo');
+  t.after(() => contenedor.terminar());
+
+  // Vida del bucle: un despertador de 50 ms programado antes de la espera debe sonar antes de que la espera termine.
+  const inicio = Date.now();
+  let tiempoDespertar = 0;
+  setTimeout(() => { tiempoDespertar = Date.now() - inicio; }, 50);
+  // La contención suelta la base con la espera ya en curso: si la espera es síncrona, el bucle queda congelado hasta ella.
+  const soltar = setTimeout(() => writeFileSync(contenedor.soltar, ''), 1_000);
+  t.after(() => clearTimeout(soltar));
+  let fallo;
+  try { await sesiones.cerrar(entrada.secreto); }
+  catch (error) { fallo = error; }
+  clearTimeout(soltar);
+  await contenedor.terminar();
+
+  assert.ok(tiempoDespertar < 400, `el bucle de eventos quedó bloqueado ${tiempoDespertar} ms por la espera de SQLite`);
+  assert.equal(fallo, undefined, `el cierre bajo contención falló: ${fallo}`);
+  // El reintento asíncrono terminó aplicando la revocación.
+  assert.equal(await sesiones.confirmarCierre({ secreto: entrada.secreto }),
+    JSON.parse(Buffer.from(entrada.pase.split('.')[1], 'base64url')).familia);
 });

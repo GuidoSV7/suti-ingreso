@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { crearAlmacenMemoria } from '../dist/almacen.js';
 import { crearVerificadorGoogle } from '../dist/google.js';
+import { crearServidorIngreso } from '../dist/servidor.js';
 import { codificarParte, crearGoogleFalso } from './falso-google.mjs';
 
 const instante = 1_800_000_000_000;
@@ -393,6 +395,103 @@ test('limita el tamaño de la colección aunque no se anuncie Content-Length', a
   assert.deepEqual(e.consumos, []);
   assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
   assert.equal(e.pedidos, 1);
+});
+
+test('T21: el arranque no descarga nada hasta que un comprobante necesita las llaves', async () => {
+  const e = entorno();
+  // Crear el verificador y empezar a servir no descarga: las llaves se piden solo cuando alguien las necesita.
+  assert.equal(e.pedidos, 0);
+  // Ninguna clase de rechazo temprano dispara una descarga ociosa.
+  for (const [motivo, variante] of [
+    ['comprobante-invalido', { cabecera: { kid: null } }],
+    ['algoritmo-invalido', { cabecera: { alg: 'HS256' } }],
+    ['emisor-invalido', { cuerpo: { iss: 'https://otro.example' } }],
+    ['destinatario-invalido', { cuerpo: { aud: 'otro' } }],
+    ['vencimiento-invalido', { cuerpo: { exp: instante / 1000 - 30 } }],
+    ['sujeto-invalido', { cuerpo: { sub: undefined } }],
+    ['nonce-invalido', { cuerpo: { nonce: undefined } }],
+  ]) {
+    assert.deepEqual(await e.validar(await google.comprobante(variante)), rechazo(motivo));
+  }
+  assert.deepEqual(e.nonces, new Set(['nonce-prueba']));
+  assert.equal(e.pedidos, 0);
+  // El primer comprobante válido hace una sola descarga y la ventana de caché evita las demás.
+  assert.deepEqual(await e.validar(await google.comprobante()), correcto);
+  assert.equal(e.pedidos, 1);
+  e.nonces.add('otro');
+  assert.deepEqual(await e.validar(await google.comprobante({ cuerpo: { nonce: 'otro' } })), correcto);
+  // Dos ingresos concurrentes dentro de la ventana de caché tampoco agregan descargas.
+  e.nonces.add('tercero').add('cuarto');
+  const pares = Promise.all([
+    e.validar(await google.comprobante({ cuerpo: { nonce: 'tercero' } })),
+    e.validar(await google.comprobante({ cuerpo: { nonce: 'cuarto' } })),
+  ]);
+  assert.deepEqual(await pares, [correcto, correcto]);
+  assert.equal(e.pedidos, 1);
+  assert.deepEqual(e.consumos, ['nonce-prueba', 'otro', 'tercero', 'cuarto']);
+});
+
+test('T21: servidor, desafio y primer ingreso: una sola descarga y nada más', async () => {
+  const par = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  let descargas = 0;
+  const servidor = crearServidorIngreso({
+    origenes: ['https://app.example'],
+    paginaRedireccion: '/',
+    ahora: () => instante,
+    claveConexion: false,
+    google: {
+      cliente: google.cliente,
+      fetch: async (url) => {
+        assert.equal(url, 'https://www.googleapis.com/oauth2/v3/certs');
+        descargas++;
+        return google.respuestaLlaves();
+      },
+    },
+    sesion: {
+      reloj: () => instante,
+      firma: { kid: 'prueba-1', privada: par.privateKey, publica: par.publicKey },
+      almacen: crearAlmacenMemoria(),
+      extra: () => ({}),
+      claveSub: new Uint8Array(32).fill(1),
+      claveRenovacion: new Uint8Array(32).fill(2),
+    },
+  });
+  const desafio = await servidor.atender(new Request('https://app.example/ingreso/nonce', {
+    method: 'POST',
+    headers: { Origin: 'https://app.example', 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1' },
+    body: JSON.stringify({ modo: 'ventana' }),
+  }));
+  assert.equal(desafio.status, 200);
+  const { nonce } = await desafio.json();
+  const cookieDesafio = desafio.headers.getSetCookie()
+    .find((cookie) => cookie.startsWith(`__Host-suti-nonce-${nonce}=`))
+    ?.split(';')[0];
+  assert.equal(descargas, 0);
+  const ingreso = await servidor.atender(new Request('https://app.example/ingreso/ventana', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://app.example', 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1',
+      Cookie: cookieDesafio,
+    },
+    body: JSON.stringify({ credential: await google.comprobante({ cuerpo: { nonce } }) }),
+  }));
+  assert.equal(ingreso.status, 200);
+  // El primer ingreso válido paga una sola descarga y el minuto de caché cubre los ingresos siguientes.
+  assert.equal(descargas, 1);
+  // Renovar una sesión ya creada no vuelve a cargar llaves.
+  const cookieRenovacion = ingreso.headers.getSetCookie()
+    .find((cookie) => cookie.startsWith('__Host-suti-renovacion='))
+    ?.split(';')[0];
+  const renovado = await servidor.atender(new Request('https://app.example/ingreso/renovar', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://app.example', 'Content-Type': 'application/json', 'X-Suti-Ingreso': '1',
+      Cookie: cookieRenovacion,
+    },
+    body: '{}',
+  }));
+  assert.equal(renovado.status, 200);
+  assert.equal(descargas, 1);
 });
 
 test('acota la espera compartida por un fetch colgado y permite descargar después', { timeout: 10_000 }, async () => {
