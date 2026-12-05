@@ -237,9 +237,20 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
       validando = false;
     }
     senal?.throwIfAborted();
-    if (falloAlmacen) return fallo(cabeceras, 503, 'verificacion-no-disponible');
+
+    function rechazo(estado: number, motivo: string): Response {
+      // En modo redirección, los errores de la fase de desafío (nonce vencido o no válido,
+      // verificación caída o cupo agotado) vuelven a la página con el código fijo
+      // `suti=reintentar` en la consulta, como el resto del modo (S49), sin cookies
+      // y sin datos de la persona ni del comprobante.
+      return modo === 'redireccion'
+        ? volver(cabeceras, `${paginaRedireccion}?suti=reintentar`)
+        : fallo(cabeceras, estado, motivo);
+    }
+
+    if (falloAlmacen) return rechazo(503, 'verificacion-no-disponible');
     if (!google.ok && (google.motivo === 'google-no-disponible' || google.motivo === 'verificacion-no-disponible')) {
-      return fallo(cabeceras, 503, google.motivo);
+      return rechazo(503, google.motivo);
     }
     if (!google.ok || !consumido) {
       const conexion = await resolverConexion(claveConexion, pedido);
@@ -249,7 +260,7 @@ export function crearRutas(opciones: OpcionesRutas): (pedido: Request) => Promis
         cabeceras.set('Retry-After', String(espera));
         if (cabeceras.has('Access-Control-Allow-Origin')) cabeceras.set('Access-Control-Expose-Headers', 'Retry-After');
       }
-      return fallo(cabeceras, espera === undefined ? 401 : 429, 'comprobante-invalido');
+      return rechazo(espera === undefined ? 401 : 429, 'comprobante-invalido');
     }
     const sesion = modo === 'ventana' ? await sesiones.entrar(google.persona, consumido) : await sesiones.entrar(google.persona);
     senal?.throwIfAborted();
