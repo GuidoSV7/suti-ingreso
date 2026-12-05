@@ -1,6 +1,6 @@
 # Cuentas, sesión y verificación offline
 
-Importá `crearSesiones` y sus tipos de `@suti/ingreso/servidor`. `crearSesiones(config: ConfigSesion): Sesiones` no recibe comprobantes de Google ni pedidos HTTP. Las rutas deben llamar a `entrar` solo después de verificar el comprobante, el `nonce` y, si corresponde, la vuelta de Google. `sub` es el identificador de Google; `correo` debe estar verificado si se pasa. El correo no identifica a la persona.
+Importá `crearSesiones` y sus tipos de `@suti/ingreso/servidor`. `crearSesiones(config: ConfigSesion): Sesiones` no recibe comprobantes de Google ni pedidos HTTP. Las rutas deben llamar a `entrar` solo después de verificar el comprobante, el `nonce` y, si corresponde, la vuelta de Google. `sub` es el identificador de Google; `correo` debe estar verificado si se pasa. El correo no identifica a la persona: que el comprobante de Google traiga el correo no es una verificación de esta librería, porque Google no garantiza que la persona controle esa casilla. Con `claveCorreo`, la librería lo guarda cifrado solo para su uso interno (consultarlo con `correoDe`); la identidad real de la persona es siempre `sub`.
 
 | Método | Resultado |
 | --- | --- |
