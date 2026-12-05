@@ -10,7 +10,7 @@ export {
   type EmisionRutas, type PersonaGoogleRutas, type SesionesRutas, type ValidarGoogleRutas,
 } from './rutas.js';
 export {
-  crearAlmacenMemoria, type AlmacenSesion, type CorreoGuardado, type PersonaGuardada, type FamiliaNueva,
+  crearAlmacenMemoria, type AlmacenSesion, type CorreoBuscado, type CorreoGuardado, type PersonaGuardada, type FamiliaNueva,
   type DatosRenovacion, type ObjetivoCierre, type ResultadoRecuperacion,
 } from './almacen.js';
 export { crearAlmacenSQLite, type ConexionSQLite } from './sqlite.js';
