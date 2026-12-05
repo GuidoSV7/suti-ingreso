@@ -259,6 +259,12 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 - T22 — Pendientes «`S43`», «Sesión `R4-003`» y «Sesión `R3-002`»: `8c6c358` agrega la prueba de contención real entre dos conexiones, el reintento asíncrono de 20 ms con tope de 5 s y el traslado de la bandera de SQLite al hijo; RED 2/2 y GREEN 10/10 en clon normal; commit de integración `53ad14c`. Cerrado.
 
 
+
+- T23 — Pendientes `review-65b423eedf43d618` filas `R1-001` (`.dockerignore`) y `R4-001` (`ejemplo/compose.yaml`): excepción de `src/` solo archivos TS y política de reinicio del ejemplo: rama `feat/docker-reinicio`. En curso.
+- T24 — Pendientes `review-65b423eedf43d618` filas `R2-001`/`R3-001` (margen del certificado efímero en `test/ejemplo.test.mjs`) y `R2-002`/`R3-002` (`test/ejemplo-contenedor.test.mjs`): rama `feat/ejemplo-cert`. En curso.
+- T25 — Pendientes `review-eebc30d31d8c25a1` filas `R2-001`/`R2-002` (`docs/sesion.md`, `test/contrato-publico.test.mjs`): rama `feat/constitu-correo`. En curso.
+
+
 ## Log
 
 ### L13 — 3-dic: cierre del pedido #1 y publicación de 0.1.0
@@ -617,3 +623,10 @@ Decisión para la corrección de T11: «Vincular la recuperación al intento (re
 - Verificación de riesgo en clones normales (`mktemp -d`): T20 RED 2/2 sobre `31cbfb1` (las dos pruebas nuevas fallan sin el arreglo) y GREEN 14/14 en `26a6739`; T22 RED 2/2 (S43 y R4-003 sin el arreglo) y GREEN 10/10 en `8c6c358`; `tsc` OK en ambos. Evidencia: `/tmp/gentle-shell-guido/gplxfFxG/tmp.jImzDXPnm2/evidencia/`.
 - Integración: ramas por carril → `feat/post-010-pendientes` con `cherry-pick -x` de `26a6739`, `8c6c358` y `39a3475` (arboles de T20/T22/T21 identificados en los clones). Commit de docs `89d96fe` cierra las filas de pendientes. Pendiente: abrir el pedido a `main` (la puerta va con la punta de la rama de integración) y el merge lo decide el dueño.
 - G8 en la punta de `feat/post-010-pendientes`: la suite completa de la punta (226 pruebas) salió con 4 fallos corrida una vez; corrida sola a continuación pasó completa (224 pasan, 2 omitidas, 0 fallos). Inestabilidad: no se identificó un caso; se anota y no se integra hasta contar con dos corridas verdes seguidas.
+
+### L14 — Segunda ronda post-0.1.0 (2026-12-05)
+
+> Merguea todo y continua
+
+- PR #16 unido a `main` (`3878504`) con permiso del dueño. Rama de integración limpiada en local y en origin. El typo «atedidas» quedó solo en el mensaje del commit `89d96fe`, no en archivos.
+- Segunda ronda de pendientes por G10: T23 (`.dockerignore` + política de reinicio del ejemplo), T24 (margen del certificado efímero + distinción de arranque en pruebas de imagen) y T25 (aclaración de correo en docs y prueba pública) — tres carriles con archivos que no se pisan.
