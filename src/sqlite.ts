@@ -2,6 +2,47 @@ import { datosRenovacion, decidirRenovacion, familiaCerrable, PLAZO_RENOVACION_M
 import type { AlmacenSesion, CorreoGuardado, DatosRenovacion, FamiliaNueva, OperacionRenovacion, ResultadoRecuperacion } from './almacen.js';
 
 type ParametroSQLite = string | number | null;
+type PendienteSQLite<T> = T | Promise<T>;
+
+const Ocupado = /database(?: table)? is locked/;
+/** Tope total de la espera asíncrona: el mismo que tenía el busy_timeout de arranque. */
+const PlazoEsperaMs = 5_000;
+/** Pausa entre reintentos: acá respira el bucle de eventos mientras otra conexión libera la base. */
+const PausaReintentoMs = 20;
+
+function esOcupado(error: unknown): boolean {
+  return error instanceof Error && Ocupado.test(error.message);
+}
+
+/**
+ * Un intento que encuentra la base ocupada vuelve a tentarse de forma asíncrona, sin bloquear el bucle de
+ * eventos (R4-003). En la primera tentativa sin contención devuelve el valor síncrono, como siempre.
+ */
+function reintentar<T>(operacion: () => T): PendienteSQLite<T> {
+  try {
+    return operacion();
+  } catch (error) {
+    if (!esOcupado(error)) throw error;
+    const vence = Date.now() + PlazoEsperaMs;
+    const primero = error;
+    return (async () => {
+      while (Date.now() < vence) {
+        await new Promise((seguir) => { setTimeout(seguir, PausaReintentoMs); });
+        try {
+          return operacion();
+        } catch (otro) {
+          if (!esOcupado(otro)) throw otro;
+        }
+      }
+      throw primero;
+    })();
+  }
+}
+
+/** Encadena la extracción del resultado para las dos formas del intento reintentado. */
+function alResolver<T, R>(valor: PendienteSQLite<T>, extraer: (dato: T) => R): R | Promise<R> {
+  return valor instanceof Promise ? valor.then(extraer) : extraer(valor);
+}
 
 /** Subconjunto síncrono de DatabaseSync (node:sqlite) y better-sqlite3. */
 export interface ConexionSQLite {
@@ -23,20 +64,25 @@ type FilaRenovacion = FilaFamilia & {
 
 /** La conexión es del llamador: no usar dentro de otra transacción y cerrarla cuando termine. */
 export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
-  function transaccion<T>(operacion: () => T): T {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const resultado = operacion();
-      db.exec('COMMIT');
-      return resultado;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+  function transaccion<T>(operacion: () => T): PendienteSQLite<T> {
+    const inicio = reintentar(() => { db.exec('BEGIN IMMEDIATE'); });
+    const cuerpo = (): PendienteSQLite<T> => {
+      try {
+        const resultado = operacion();
+        return reintentar(() => { db.exec('COMMIT'); return resultado; });
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    };
+    return inicio instanceof Promise ? inicio.then(cuerpo) : cuerpo();
   }
 
+  /** El esquema se crea solo al arrancar (G4.3): ahí la espera por otra conexión sigue la síncrona de siempre, acotada por el busy_timeout. */
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  transaccion(() => db.exec(`
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS suti_personas (
       usuario TEXT NOT NULL PRIMARY KEY,
       huella_sub TEXT NOT NULL UNIQUE,
@@ -60,7 +106,14 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
     );
     CREATE INDEX IF NOT EXISTS suti_renovaciones_familia ON suti_renovaciones(familia);
     CREATE UNIQUE INDEX IF NOT EXISTS suti_renovaciones_activa ON suti_renovaciones(familia) WHERE retirado IS NULL;
-  `));
+  `);
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  db.exec('COMMIT');
+  // A partir de acá ninguna espera es síncrona: la contención falla al instante y vuelve a tentarse asíncrona.
+  db.exec('PRAGMA busy_timeout = 0;');
 
   const guardarPersona = db.prepare(`
     INSERT INTO suti_personas (usuario, huella_sub, correo_cifrado) VALUES (?, ?, ?)
@@ -90,7 +143,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
   const borrar = db.prepare('DELETE FROM suti_personas WHERE usuario = ?');
   const depurar = db.prepare('DELETE FROM suti_familias WHERE vence <= ?');
 
-  function renovar(huella: string, operacion: OperacionRenovacion, reloj: () => number, kid: string): ResultadoRecuperacion<DatosRenovacion> {
+  function renovar(huella: string, operacion: OperacionRenovacion, reloj: () => number, kid: string): PendienteSQLite<ResultadoRecuperacion<DatosRenovacion>> {
     return transaccion(() => {
       const leida = leerHuella.get(huella) as FilaRenovacion | undefined;
       if ('familia' in operacion && leida?.familia !== operacion.familia) return 'ingreso-no-confirmado';
@@ -117,10 +170,12 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
     });
   }
 
+  const contarCambios = (resultado: { changes: number | bigint }) => Number(resultado.changes);
+
   return {
     guardarPersona(persona) {
-      const fila = guardarPersona.get(persona.usuario, persona.huellaSub, persona.correoCifrado ?? null) as { usuario: string };
-      return fila.usuario;
+      const fila = reintentar(() => guardarPersona.get(persona.usuario, persona.huellaSub, persona.correoCifrado ?? null) as { usuario: string });
+      return alResolver(fila, (dato) => dato.usuario);
     },
     leerCorreo(usuario) { return (leerCorreo.get(usuario) as CorreoGuardado | undefined) ?? null; },
     crearFamilia(familia, huella) {
@@ -132,11 +187,10 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
       });
     },
     rotar(huella, sucesora, reloj, kid) {
-      const datos = renovar(huella, { sucesora }, reloj, kid);
-      return typeof datos === 'string' ? null : datos;
+      return alResolver(renovar(huella, { sucesora }, reloj, kid), (datos) => typeof datos === 'string' ? null : datos);
     },
     recuperar(huella, familia, reloj, kid, reconsulta = false) { return renovar(huella, { familia, reconsulta }, reloj, kid); },
-    cerrar(huella) { revocar.run(null, huella); },
+    cerrar(huella) { return reintentar(() => { revocar.run(null, huella); }); },
     confirmarCierre(objetivo, reloj) {
       return transaccion(() => {
         const fila = ('huella' in objetivo
@@ -146,7 +200,7 @@ export function crearAlmacenSQLite(db: ConexionSQLite): AlmacenSesion {
         return fila.familia;
       });
     },
-    borrarPersona(usuario) { borrar.run(usuario); },
-    depurar(ahora) { return Number(depurar.run(ahora).changes); },
+    borrarPersona(usuario) { reintentar(() => { borrar.run(usuario); }); },
+    depurar(ahora) { return alResolver(reintentar(() => depurar.run(ahora)), contarCambios); },
   };
 }
