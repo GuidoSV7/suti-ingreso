@@ -227,7 +227,11 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
   let renovacion: Promise<string | null> | undefined;
   let cierre: Promise<void> | undefined;
   let cierreRemoto: { familia: string; terminar: () => void } | undefined;
-  let boton: { contenedor: HTMLElement; control: AbortController } | undefined;
+  let boton: { contenedor: HTMLElement; control: AbortController; edicion: number } | undefined;
+  // Cada llamada a mostrarBoton empieza una edición del montaje; así el remontaje
+  // sabe si ganó alguien más y cede en lugar de pelear el contenedor.
+  let edicion = 0;
+  let remontando = false;
 
   function obtenerPase(): string | null {
     return actual && actual.vence * 1000 > Date.now() ? actual.pase : null;
@@ -595,7 +599,7 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     }
     const modo = opciones.modo ?? (/iPhone/i.test(agente) ? 'redireccion' : 'ventana');
     const control = new AbortController();
-    boton = { contenedor, control };
+    boton = { contenedor, control, edicion: ++edicion };
     const vigente = () => !control.signal.aborted;
     const gis = await mientrasVivo(cargarGIS(), control.signal);
     const pedirNonce = () => pedir('nonce', { modo }, (dato) => {
@@ -709,9 +713,34 @@ export function crearIngreso(opciones: OpcionesIngreso): IngresoNavegador {
     salidas.clear();
   }
 
+  // El remontaje no es una cancelación esperada: si falla, el motivo queda en el
+  // campo del contenedor ya existente (como el aviso de navegador no compatible)
+  // y el botón sigue reintentando, un ciclo por vez, con esperas crecientes acotadas.
   async function remontar(contenedor: HTMLElement): Promise<void> {
-    try { await mostrarBoton(contenedor); }
-    catch { /* mostrarBoton conserva el aviso del navegador no compatible. */ }
+    if (remontando) return;
+    remontando = true;
+    try {
+      for (let pausa = 1000, intento = 0; intento < 3; intento++) {
+        if (vida.signal.aborted || cierre) return;
+        if (boton && boton.contenedor !== contenedor) return; // Un montaje explícito tomó otro contenedor.
+        const previa = edicion;
+        try {
+          await mostrarBoton(contenedor);
+          contenedor.textContent = '';
+          return;
+        } catch (error) {
+          if (vida.signal.aborted || cierre) return;
+          // Ganó un montaje posterior a este intento: ceder el turno sin avisar.
+          if (boton && boton.edicion > previa + 1) return;
+          contenedor.textContent = error instanceof Error && error.message
+            ? error.message : 'No se pudo volver a mostrar el botón.';
+        }
+        if (intento < 2) await esperar(Date.now() + pausa);
+        pausa = Math.min(30_000, pausa * 2);
+      }
+    } finally {
+      remontando = false;
+    }
   }
 
   return {
