@@ -254,6 +254,11 @@ Entrega: `single-pr` (pedido explícito a `main`), con commits revisables por co
 
 - T19 — S57, A7: imagen, Compose y variables en `c36962b`; aislamiento por cliente en `d13694a`. S57/A7 verificados por G6 en `d13694a` y revisión aprobada y consumida. Integrado después de T13 en `1f5d9ba` y `7e94a75`; no se desplegó.
 
+- T20 — Pendiente «Sesión `R4-002`» (la renovación firma el pase antes de guardar; un fallo entre los dos pasos no pierde la respuesta ni deja al cliente sin pase para reintentar): rama `feat/renovacion-sesion` en `.worktrees/sesion-renovacion`. En curso.
+- T21 — Pendientes «Google `R1-001`, `R1-002`» (medir la presión sobre el cupo de descargas al arrancar y reducir la redundante): rama `feat/google-cupo-arranque` en `.worktrees/google-cupo`. En curso.
+- T22 — Pendientes «`S43`» (contención real del cierre entre dos conexiones), «Sesión `R4-003`» (espera síncrona bajo contención bloquea el bucle de eventos) y «Sesión `R3-002`» (bandera de SQLite al proceso hijo): rama `feat/sqlite-bloqueo-contencion` en `.worktrees/sqlite-bloqueos`. En curso.
+
+
 ## Log
 
 ### L13 — 3-dic: cierre del pedido #1 y publicación de 0.1.0
@@ -597,3 +602,11 @@ Decisión para la corrección de T11: «Vincular la recuperación al intento (re
   5. Navegador: `src/navegador.ts`, `docs/navegador.md`, `test/navegador.test.mjs`.
   6. Ejemplo: `.dockerignore`, `ejemplo/Dockerfile`, `ejemplo/README.md`, `ejemplo/compose.yaml`, `ejemplo/http.mjs`, `ejemplo/index.html`, `ejemplo/pagina.mjs`, `ejemplo/servidor.mjs`, `ejemplo/variables.md`, `test/depuracion-reescucha.test.mjs`, `test/ejemplo-contenedor.test.mjs`, `test/ejemplo-http.test.mjs`, `test/ejemplo.test.mjs`.
   7. Uniones: `src/servidor.ts`, `test/contrato-publico.test.mjs`, `test/integracion.test.mjs`, `test/worker/config.capnp`, `test/worker/prueba.mjs`.
+
+### L12 — Ronda posterior a la 0.1.0 (2026-12-05)
+
+> el 11 no se hara, arranca la siguiente en worktress paralelos, lo que puedas limpia o recicla
+
+- Por pedido del dueño: issue #11 (proteger `main`) queda sin aplicar; se retiraron los cuatro worktrees integrados (`.worktrees/{rescate,workflow,registro-fix,bitacora-cierre}`) y sus ramas locales.
+- G2.2/G12: el pendiente del registro (S11/S14) espera la palabra del dueño para los dos despliegues de Verdaccio; no se encara.
+- Arranca el primer corte de pendientes post-0.1.0 según el orden de la tabla: T20 (renovación de sesión), T21 (cupo de descargas de Google) y T22 (contención y bloqueos de SQLite), en tres carriles paralelos con archivos que no se pisan (G10).
